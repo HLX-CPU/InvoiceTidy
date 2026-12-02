@@ -1,0 +1,838 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>票整 InvoiceTidy</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --bg-subtle: #f8fafc;
+    --border: #e5e7eb;
+    --border-strong: #d1d5db;
+    --text: #1f2937;
+    --text-muted: #6b7280;
+    --text-light: #9ca3af;
+    --primary: #2563eb;
+    --primary-hover: #1d4ed8;
+    --primary-soft: #eff6ff;
+    --success: #059669;
+    --success-soft: #ecfdf5;
+    --warn: #d97706;
+    --warn-soft: #fffbeb;
+    --danger: #dc2626;
+    --danger-soft: #fef2f2;
+    --radius: 8px;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  html, body {
+    height: 100%;
+    font-family: "Microsoft YaHei UI", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 13px;
+    color: var(--text);
+    background: var(--bg);
+    overflow: hidden;
+  }
+
+  .app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+  }
+
+  /* 上半区：拖拽区 / 结果列表 */
+  .stage {
+    flex: 1;
+    min-height: 220px;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+    overflow: hidden;
+  }
+
+  .dropzone {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    margin: 16px 20px 12px;
+    border-radius: 12px;
+    border: 1.5px dashed transparent;
+    transition: all 0.18s ease;
+    cursor: pointer;
+  }
+  .dropzone:hover .drop-icon rect { stroke: var(--primary); }
+  .stage.drag-over .dropzone,
+  .stage.drag-over .result-wrap {
+    background: var(--primary-soft);
+    border-color: var(--primary);
+  }
+  .drop-title {
+    font-size: 16px;
+    font-weight: 500;
+    color: var(--text);
+    letter-spacing: 0.2px;
+  }
+  .drop-sub {
+    font-size: 12px;
+    color: var(--text-light);
+  }
+  .drop-badge {
+    margin-top: 4px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    font-size: 12px;
+  }
+  .drop-badge strong { color: var(--primary); font-weight: 600; }
+
+  /* 结果列表态 */
+  .result-wrap {
+    flex: 1;
+    display: none;
+    flex-direction: column;
+    overflow: hidden;
+    border-bottom: 1px solid transparent;
+    transition: background 0.15s;
+  }
+  .result-wrap.active { display: flex; }
+  .dropzone.hidden { display: none; }
+
+  .summary-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 20px;
+    background: var(--bg-subtle);
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  .summary-stats {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+  .stat-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-weight: 500;
+  }
+  .stat-pill.ok { color: var(--success); }
+  .stat-pill.dup { color: var(--warn); }
+  .stat-pill.rev { color: var(--text-muted); }
+  .stat-money { color: var(--text); font-weight: 600; }
+
+  .list-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 6px 12px;
+  }
+  .list-body::-webkit-scrollbar { width: 6px; }
+  .list-body::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 3px; }
+
+  .item-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 10px;
+    border-radius: var(--radius);
+    transition: background 0.12s;
+    gap: 10px;
+  }
+  .item-row:hover { background: var(--bg-subtle); }
+
+  .item-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    flex: 1;
+  }
+  .item-seq {
+    min-width: 30px;
+    height: 22px;
+    padding: 0 6px;
+    border-radius: 6px;
+    background: var(--primary-soft);
+    color: var(--primary);
+    font-weight: 600;
+    font-size: 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .item-seq.dup { background: var(--warn-soft); color: var(--warn); }
+  .item-seq.rev { background: #f3f4f6; color: var(--text-muted); }
+
+  .item-info { min-width: 0; flex: 1; }
+  .item-name {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .item-meta {
+    font-size: 11.5px;
+    color: var(--text-light);
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .item-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+  .item-amount {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+  }
+  .tag {
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .tag.ok { background: var(--success-soft); color: var(--success); }
+  .tag.dup { background: var(--warn-soft); color: var(--warn); }
+  .tag.rev { background: #f3f4f6; color: var(--text-muted); }
+
+  .icon-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    padding: 4px 6px;
+    border-radius: 6px;
+    font-size: 12px;
+    transition: all 0.12s;
+  }
+  .icon-btn:hover { background: #e5e7eb; color: var(--text); }
+
+  /* 处理中遮罩 */
+  .loading-bar {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 8px 16px;
+    background: var(--primary-soft);
+    color: var(--primary);
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .loading-bar.active { display: flex; }
+
+  /* 中部操作栏（图压风格） */
+  .toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 20px;
+    border-top: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+  }
+  .toolbar-group { display: flex; align-items: center; gap: 16px; }
+  .tool-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: none;
+    background: transparent;
+    font-size: 13px;
+    cursor: pointer;
+    color: var(--text-muted);
+    padding: 3px 4px;
+    border-radius: 6px;
+    transition: color 0.15s;
+  }
+  .tool-btn.primary { color: var(--primary); font-weight: 500; }
+  .tool-btn.primary:hover { color: var(--primary-hover); }
+  .tool-btn:hover { color: var(--text); }
+  .tool-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  /* 下半区设置面板 */
+  .settings {
+    background: var(--bg);
+    padding: 12px 20px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .row-label {
+    width: 66px;
+    flex-shrink: 0;
+    color: var(--text-muted);
+    font-size: 12.5px;
+  }
+  .row-content {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-width: 0;
+  }
+
+  .radio-opt, .check-opt {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    font-size: 12.5px;
+    color: var(--text);
+    white-space: nowrap;
+  }
+  input[type="radio"], input[type="checkbox"] {
+    accent-color: var(--primary);
+    width: 14px;
+    height: 14px;
+    cursor: pointer;
+  }
+
+  .text-input, .select-input {
+    height: 30px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-size: 12.5px;
+    color: var(--text);
+    background: var(--bg);
+    outline: none;
+    transition: border-color 0.15s;
+    font-family: inherit;
+  }
+  .text-input:focus, .select-input:focus { border-color: var(--primary); }
+  .grow { flex: 1; min-width: 140px; }
+
+  .small-btn {
+    height: 30px;
+    padding: 0 12px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-subtle);
+    color: var(--text);
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.12s;
+  }
+  .small-btn:hover { border-color: var(--border-strong); background: #f1f5f9; }
+
+  .toggle-more {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    color: var(--text-muted);
+    font-size: 12px;
+    cursor: pointer;
+    padding: 2px 0;
+    border-top: 1px solid #f3f4f6;
+  }
+  .toggle-more:hover { color: var(--text); }
+
+  .more-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .more-panel.collapsed { display: none; }
+
+  .preview-line {
+    font-size: 11.5px;
+    color: var(--text-light);
+    padding-left: 78px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .preview-line code {
+    color: var(--primary);
+    font-family: Consolas, "Microsoft YaHei UI", monospace;
+    background: var(--primary-soft);
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- 上半区：拖拽区 / 结果列表 -->
+  <div class="stage" id="stage">
+    <div class="dropzone" id="dropzone" onclick="pickFiles()">
+      <svg class="drop-icon" width="58" height="58" viewBox="0 0 64 64" fill="none">
+        <rect x="8" y="10" width="48" height="44" rx="6" stroke="#9CA3AF" stroke-width="2" stroke-dasharray="5 4"/>
+        <path d="M22 24H42M22 32H36M22 40H30" stroke="#9CA3AF" stroke-width="2.2" stroke-linecap="round"/>
+        <path d="M40 36L46 42M46 42L40 48M46 42H35" stroke="#2563EB" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <div class="drop-title">拖入发票开始整理</div>
+      <div class="drop-sub">支持电子发票 PDF 或整个文件夹 · 自动转高清图、标准命名与跨目录查重</div>
+      <div class="drop-badge" id="modeBadge">当前模式：<strong>新批次（从 1 开始）</strong></div>
+    </div>
+
+    <div class="result-wrap" id="resultWrap">
+      <div class="summary-bar">
+        <div class="summary-stats" id="summaryStats"></div>
+        <button class="icon-btn" id="btnOpenLast" onclick="openLastDir()">打开本次文件夹 ↗</button>
+      </div>
+      <div class="list-body" id="listBody"></div>
+    </div>
+
+    <div class="loading-bar" id="loadingBar">
+      <span>正在解析发票并渲染高清 PNG，请稍候...</span>
+    </div>
+  </div>
+
+  <!-- 中部操作栏 -->
+  <div class="toolbar">
+    <div class="toolbar-group">
+      <button class="tool-btn primary" onclick="pickFiles()">
+        <span>＋</span><span>添加发票</span>
+      </button>
+      <button class="tool-btn primary" onclick="pickFolder()">
+        <span>▤</span><span>添加文件夹</span>
+      </button>
+    </div>
+    <div class="toolbar-group">
+      <button class="tool-btn" id="btnClear" onclick="clearList()" disabled>清空列表</button>
+      <button class="tool-btn" id="btnOpenRoot" onclick="openOutputRoot()">打开保存目录</button>
+    </div>
+  </div>
+
+  <!-- 下半区设置区 -->
+  <div class="settings">
+    <!-- 编号模式 -->
+    <div class="row">
+      <div class="row-label">编号模式</div>
+      <div class="row-content">
+        <label class="radio-opt">
+          <input type="radio" name="mode" value="new" checked onchange="onModeChange()">
+          <span>新批次（从 1 开始）</span>
+        </label>
+        <label class="radio-opt">
+          <input type="radio" name="mode" value="append" onchange="onModeChange()">
+          <span>同批次追加（沿全局最大号）</span>
+        </label>
+      </div>
+    </div>
+
+    <!-- 新批次设置行 -->
+    <div class="row" id="newBatchRow">
+      <div class="row-label">批次名称</div>
+      <div class="row-content">
+        <input class="text-input grow" id="newBatchName" type="text" placeholder="留空默认使用今天日期（例如：十二月物资验收）" oninput="updatePreview()">
+        <label class="check-opt">
+          <input type="checkbox" id="chkAppendTotalNew" checked onchange="updatePreview()">
+          <span>文件夹名附带总金额</span>
+        </label>
+      </div>
+    </div>
+
+    <!-- 同批次追加设置行 -->
+    <div class="row hidden" id="appendBatchRow">
+      <div class="row-label">所属项目</div>
+      <div class="row-content">
+        <select class="select-input grow" id="existingBatchSelect" onchange="updatePreview()"></select>
+        <button class="small-btn" onclick="refreshBatches()" title="刷新项目列表">刷新</button>
+      </div>
+    </div>
+
+    <div class="row hidden" id="appendSubRow">
+      <div class="row-label">存放位置</div>
+      <div class="row-content">
+        <label class="radio-opt">
+          <input type="radio" name="subMode" value="root" checked onchange="onSubModeChange()">
+          <span>直接放入所选目录</span>
+        </label>
+        <label class="radio-opt">
+          <input type="radio" name="subMode" value="auto" onchange="onSubModeChange()">
+          <span>自动新建第N次发送</span>
+        </label>
+        <label class="radio-opt">
+          <input type="radio" name="subMode" value="custom" onchange="onSubModeChange()">
+          <span>指定子文件夹</span>
+        </label>
+        <input class="text-input hidden" id="customSubDir" style="width:150px" placeholder="如 第四次发票发送" oninput="updatePreview()">
+      </div>
+    </div>
+
+    <div class="toggle-more" id="toggleMore" onclick="toggleMorePanel()">
+      <span id="toggleMoreText">▲ 收起更多设置</span>
+    </div>
+
+    <div class="more-panel" id="morePanel">
+      <div class="row">
+        <div class="row-label">输出设置</div>
+        <div class="row-content">
+          <label class="radio-opt"><input type="radio" name="dpi" value="200"><span>200 DPI</span></label>
+          <label class="radio-opt"><input type="radio" name="dpi" value="250" checked><span>250 DPI（推荐）</span></label>
+          <label class="radio-opt"><input type="radio" name="dpi" value="300"><span>300 DPI</span></label>
+          <label class="check-opt" style="margin-left:auto;">
+            <input type="checkbox" id="chkWriteCsv">
+            <span>生成明细 CSV</span>
+          </label>
+          <label class="check-opt">
+            <input type="checkbox" id="chkArchivePdf">
+            <span>备份原 PDF</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="row">
+        <div class="row-label">保存目录</div>
+        <div class="row-content">
+          <input class="text-input grow" id="outParentInput" type="text" placeholder="选择保存目录..." onchange="onOutParentChanged()">
+          <button class="small-btn" onclick="pickOutParent()">浏览...</button>
+        </div>
+      </div>
+
+      <div class="preview-line" id="previewLine">命名预览：<code>1-97.74.png</code></div>
+    </div>
+  </div>
+</div>
+
+<script>
+  let state = {
+    batches: [],
+    lastOutDir: '',
+    items: [],
+    totalAdded: 0,
+    totalDup: 0,
+    totalRev: 0,
+    totalMoney: 0,
+    moreExpanded: true,
+  };
+
+  function getMode() {
+    return document.querySelector('input[name="mode"]:checked').value;
+  }
+
+  function getSubMode() {
+    return document.querySelector('input[name="subMode"]:checked').value;
+  }
+
+  function getDpi() {
+    return parseInt(document.querySelector('input[name="dpi"]:checked').value, 10);
+  }
+
+  function getOptions() {
+    const mode = getMode();
+    const sel = document.getElementById('existingBatchSelect');
+    return {
+      mode: mode,
+      out_parent: document.getElementById('outParentInput').value.trim(),
+      new_name: document.getElementById('newBatchName').value.trim(),
+      append_total_to_dir: document.getElementById('chkAppendTotalNew').checked,
+      batch_root: sel.value || '',
+      sub_mode: getSubMode(),
+      custom_sub_dir: document.getElementById('customSubDir').value.trim(),
+      dpi: getDpi(),
+      archive_pdf: document.getElementById('chkArchivePdf').checked,
+      write_csv: document.getElementById('chkWriteCsv').checked,
+    };
+  }
+
+  function onModeChange() {
+    const isNew = getMode() === 'new';
+    document.getElementById('newBatchRow').classList.toggle('hidden', !isNew);
+    document.getElementById('appendBatchRow').classList.toggle('hidden', isNew);
+    document.getElementById('appendSubRow').classList.toggle('hidden', isNew);
+    if (!isNew && state.batches.length === 0) {
+      refreshBatches();
+    }
+    updatePreview();
+  }
+
+  function onSubModeChange() {
+    const isCustom = getSubMode() === 'custom';
+    document.getElementById('customSubDir').classList.toggle('hidden', !isCustom);
+    updatePreview();
+  }
+
+  function toggleMorePanel() {
+    state.moreExpanded = !state.moreExpanded;
+    document.getElementById('morePanel').classList.toggle('collapsed', !state.moreExpanded);
+    document.getElementById('toggleMoreText').textContent = state.moreExpanded ? '▲ 收起更多设置' : '▼ 展开更多设置';
+  }
+
+  function updatePreview() {
+    const mode = getMode();
+    const badge = document.getElementById('modeBadge');
+    const preview = document.getElementById('previewLine');
+    if (mode === 'new') {
+      const name = document.getElementById('newBatchName').value.trim() || '2026-12-01_发票整理';
+      const suffix = document.getElementById('chkAppendTotalNew').checked ? '-总金额' : '';
+      badge.innerHTML = '当前模式：<strong>新批次（从 1 开始）</strong>';
+      preview.innerHTML = `输出预览：<code>${name}${suffix}\\1-97.74.png</code>`;
+    } else {
+      const sel = document.getElementById('existingBatchSelect');
+      const cur = state.batches.find(b => b.path === sel.value);
+      const nextSeq = cur ? (cur.max_seq + 1) : 1;
+      const bname = cur ? cur.name : '未选择项目';
+      const sm = getSubMode();
+      let subLabel = '第N次发票发送-总金额\\';
+      if (sm === 'custom') {
+        const cn = document.getElementById('customSubDir').value.trim() || '自定义子目录';
+        subLabel = cn + '\\';
+      } else if (sm === 'root') {
+        subLabel = '';
+      }
+      badge.innerHTML = `当前模式：<strong>同批次追加（${bname} · 沿最大号 ${cur ? cur.max_seq : 0} → 从 ${nextSeq} 起）</strong>`;
+      preview.innerHTML = `输出预览：<code>${bname}\\${subLabel}${nextSeq}-97.74.png</code>`;
+    }
+  }
+
+  async function refreshBatches() {
+    if (!window.pywebview || !window.pywebview.api) return;
+    const parent = document.getElementById('outParentInput').value.trim();
+    const res = await window.pywebview.api.list_batches(parent);
+    state.batches = res || [];
+    const sel = document.getElementById('existingBatchSelect');
+    const prev = sel.value;
+    sel.innerHTML = '';
+    if (state.batches.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '（保存目录不存在，请重新浏览选择）';
+      sel.appendChild(opt);
+    } else {
+      state.batches.forEach(b => {
+        const opt = document.createElement('option');
+        opt.value = b.path;
+        const prefix = b.is_direct_target ? '【直接放入】' : '';
+        opt.textContent = `${prefix}${b.name}  （全局最大号: ${b.max_seq}，从 ${b.max_seq + 1} 起）`;
+        sel.appendChild(opt);
+      });
+      if (prev && state.batches.some(b => b.path === prev)) {
+        sel.value = prev;
+      } else {
+        sel.value = state.batches[0].path;
+        // 如果默认命中的就是用户刚选的具体目标目录（如 第三次发票发送），自动切为“直接放入所选目录”
+        if (state.batches[0].is_direct_target) {
+          document.querySelector('input[name="subMode"][value="root"]').checked = true;
+          onSubModeChange();
+        }
+      }
+    }
+    updatePreview();
+  }
+
+  async function onOutParentChanged() {
+    const p = document.getElementById('outParentInput').value.trim();
+    if (p && window.pywebview && window.pywebview.api) {
+      await window.pywebview.api.save_default_out_dir(p);
+    }
+    await refreshBatches();
+  }
+
+  async function pickOutParent() {
+    const dir = await window.pywebview.api.pick_folder('选择保存根目录');
+    if (dir) {
+      document.getElementById('outParentInput').value = dir;
+      await window.pywebview.api.save_default_out_dir(dir);
+      await refreshBatches();
+    }
+  }
+
+  async function pickFiles() {
+    const files = await window.pywebview.api.pick_files();
+    if (files && files.length > 0) {
+      await runProcess(files);
+    }
+  }
+
+  async function pickFolder() {
+    const dir = await window.pywebview.api.pick_folder('选择包含发票的文件夹');
+    if (dir) {
+      await runProcess([dir]);
+    }
+  }
+
+  async function runProcess(paths) {
+    if (!paths || paths.length === 0) return;
+    const opts = getOptions();
+    if (opts.mode === 'append' && !opts.batch_root) {
+      alert('请先在下方选择一个所属采购项目！');
+      return;
+    }
+    document.getElementById('loadingBar').classList.add('active');
+    try {
+      const res = await window.pywebview.api.process_paths(paths, opts);
+      handleProcessResult(res);
+      await refreshBatches();
+    } catch (err) {
+      alert('处理失败：' + err);
+    } finally {
+      document.getElementById('loadingBar').classList.remove('active');
+    }
+  }
+
+  function handleProcessResult(res) {
+    if (!res || res.error) {
+      alert(res ? res.error : '未知错误');
+      return;
+    }
+    state.lastOutDir = res.out_dir || res.batch_root || '';
+    (res.added || []).forEach(r => {
+      state.items.unshift({
+        status: 'ok',
+        seq: '#' + r.seq,
+        name: r.outputs && r.outputs[0] ? r.outputs[0].split(/[\\/]/).pop() : `${r.seq}-${r.amount}.png`,
+        meta: `${r.date || '未知日期'} · ${r.item_summary || r.seller || '电子发票'} · ${r.invoice_no || ''}`,
+        amount: '¥' + r.amount,
+        tag: '已转换',
+        file: r.outputs && r.outputs[0] ? r.outputs[0] : '',
+      });
+      state.totalAdded += 1;
+      state.totalMoney += parseFloat(r.amount || '0');
+    });
+
+    (res.duplicates || []).forEach(d => {
+      state.items.unshift({
+        status: 'dup',
+        seq: '重复',
+        name: d.source.split(/[\\/]/).pop(),
+        meta: d.reason + (d.existing && d.existing.file ? `（已有：${d.existing.file}）` : ''),
+        amount: d.amount ? ('¥' + d.amount) : '',
+        tag: '已拦截',
+        file: d.saved_to || d.source,
+      });
+      state.totalDup += 1;
+    });
+
+    (res.manual_review || []).forEach(m => {
+      state.items.unshift({
+        status: 'rev',
+        seq: '核对',
+        name: m.source.split(/[\\/]/).pop(),
+        meta: m.reason || '待人工核对',
+        amount: '',
+        tag: '待核对',
+        file: m.saved_to || m.source,
+      });
+      state.totalRev += 1;
+    });
+
+    renderList();
+  }
+
+  function renderList() {
+    const hasItems = state.items.length > 0;
+    document.getElementById('dropzone').classList.toggle('hidden', hasItems);
+    document.getElementById('resultWrap').classList.toggle('active', hasItems);
+    document.getElementById('btnClear').disabled = !hasItems;
+    if (!hasItems) return;
+
+    const stats = document.getElementById('summaryStats');
+    stats.innerHTML = `
+      <span class="stat-pill ok">✓ 已整理 ${state.totalAdded} 张</span>
+      <span class="stat-money">合计 ¥${state.totalMoney.toFixed(2)}</span>
+      ${state.totalDup ? `<span class="stat-pill dup">! 拦截重复 ${state.totalDup} 张</span>` : ''}
+      ${state.totalRev ? `<span class="stat-pill rev">? 待核对 ${state.totalRev} 张</span>` : ''}
+    `;
+
+    const body = document.getElementById('listBody');
+    body.innerHTML = state.items.map((it, idx) => `
+      <div class="item-row">
+        <div class="item-left">
+          <span class="item-seq ${it.status}">${it.seq}</span>
+          <div class="item-info">
+            <div class="item-name" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</div>
+            <div class="item-meta" title="${escapeHtml(it.meta)}">${escapeHtml(it.meta)}</div>
+          </div>
+        </div>
+        <div class="item-right">
+          <span class="item-amount">${it.amount}</span>
+          <span class="tag ${it.status}">${it.tag}</span>
+          ${it.file ? `<button class="icon-btn" onclick="revealItem(${idx})" title="在文件夹中定位">定位</button>` : ''}
+        </div>
+      </div>
+    `).join('');
+  }
+
+  function escapeHtml(s) {
+    return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function clearList() {
+    state.items = [];
+    state.totalAdded = 0;
+    state.totalDup = 0;
+    state.totalRev = 0;
+    state.totalMoney = 0;
+    renderList();
+  }
+
+  function revealItem(idx) {
+    const it = state.items[idx];
+    if (it && it.file) window.pywebview.api.reveal_file(it.file);
+  }
+
+  function openLastDir() {
+    if (state.lastOutDir) window.pywebview.api.open_folder(state.lastOutDir);
+  }
+
+  function openOutputRoot() {
+    const p = state.lastOutDir || document.getElementById('outParentInput').value.trim();
+    if (p) window.pywebview.api.open_folder(p);
+  }
+
+  // 拖拽视觉反馈（真实路径由 pywebview DOM drop 事件捕获并回调 window.__onNativeDrop）
+  const stage = document.getElementById('stage');
+  ['dragenter', 'dragover'].forEach(ev => {
+    window.addEventListener(ev, e => {
+      e.preventDefault();
+      stage.classList.add('drag-over');
+    });
+  });
+  ['dragleave', 'drop'].forEach(ev => {
+    window.addEventListener(ev, e => {
+      e.preventDefault();
+      stage.classList.remove('drag-over');
+    });
+  });
+
+  window.__onNativeDrop = function(paths) {
+    stage.classList.remove('drag-over');
+    if (paths && paths.length > 0) {
+      runProcess(paths);
+    }
+  };
+
+  window.addEventListener('pywebviewready', async () => {
+    const defDir = await window.pywebview.api.get_default_out_dir();
+    if (defDir) {
+      document.getElementById('outParentInput').value = defDir;
+    }
+    await refreshBatches();
+    updatePreview();
+  });
+</script>
+</body>
+</html>

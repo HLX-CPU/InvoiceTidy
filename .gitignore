@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.lnk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.invoice-batch.json
+dist/
+build/
+*.spec
