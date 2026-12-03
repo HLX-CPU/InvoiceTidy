@@ -306,13 +306,24 @@
   .inv-card-item { font-size: 12px; color: var(--text-muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .inv-card-reason { font-size: 11px; color: var(--primary); margin-top: 2px; }
 
+  .inv-slots {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; max-width: 185px; flex-shrink: 0;
+  }
   .inv-slot {
-    width: 54px; height: 54px; border-radius: 6px; flex-shrink: 0;
+    width: 48px; height: 48px; border-radius: 6px; flex-shrink: 0; position: relative;
     border: 1.5px dashed var(--border-strong);
     display: flex; align-items: center; justify-content: center;
-    font-size: 11px; color: var(--text-light); overflow: hidden; background: var(--bg-subtle);
+    font-size: 10.5px; color: var(--text-light); overflow: hidden; background: var(--bg-subtle);
   }
+  .inv-slot.filled { border-style: solid; border-color: var(--primary); }
+  .inv-slot.saved { border-style: solid; border-color: var(--success); }
   .inv-slot img { width: 100%; height: 100%; object-fit: cover; }
+  .slot-del {
+    position: absolute; top: 1px; right: 1px; width: 16px; height: 16px;
+    border: none; border-radius: 50%; background: rgba(17,24,39,0.72); color: #fff;
+    font-size: 11px; line-height: 16px; text-align: center; cursor: pointer; padding: 0;
+  }
+  .slot-del:hover { background: var(--danger); }
 
   .photo-grid {
     display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px;
@@ -953,11 +964,25 @@
     }
 
     el.innerHTML = list.map(inv => {
-      const pending = state.pendingPairs[inv.seq];
+      const pendingList = state.pendingPairs[inv.seq] || [];
+      const savedList = inv.paired_photos || [];
       const isSelected = state.selectedInvSeq === inv.seq;
-      const thumb = pending ? pending.thumb : inv.paired_thumb;
+      const reasons = pendingList.map(x => x.reason).filter(Boolean);
+      const totalPhotos = savedList.length + pendingList.length;
+
+      const slotsHtml = [
+        ...savedList.map(sp => `<div class="inv-slot saved" title="已保存：${escapeHtml(sp.name)}"><img src="${sp.thumb}"></div>`),
+        ...pendingList.map((pp, pIdx) => `
+          <div class="inv-slot filled" title="待保存：${escapeHtml(pp.name)}">
+            <img src="${pp.thumb}">
+            <button class="slot-del" onclick="removePendingPhoto(event, ${inv.seq}, ${pIdx})" title="移除此张">×</button>
+          </div>
+        `),
+        `<div class="inv-slot" title="可继续拖入或点击添加多张实物照">${totalPhotos > 0 ? '+加图' : '拖入实物'}</div>`,
+      ].join('');
+
       return `
-        <div class="inv-card ${isSelected ? 'selected' : ''} ${inv.paired && !pending ? 'done' : ''}"
+        <div class="inv-card ${isSelected ? 'selected' : ''} ${inv.paired && pendingList.length === 0 ? 'done' : ''}"
              onclick="selectInvoice(${inv.seq})"
              ondragover="onInvDragOver(event, ${inv.seq})"
              ondragleave="onInvDragLeave(event)"
@@ -967,13 +992,13 @@
               <span class="item-seq">#${inv.seq}</span>
               <span>¥${inv.amount}</span>
               <span style="font-size:11px;color:var(--text-light);font-weight:400;">${inv.size_mb} MB</span>
-              ${inv.paired && !pending ? '<span class="tag ok">已配对</span>' : ''}
-              ${pending ? `<button class="icon-btn" style="margin-left:auto;color:var(--danger);" onclick="unpairSeq(event, ${inv.seq})">取消</button>` : ''}
+              ${savedList.length > 0 ? `<span class="tag ok">已有 ${savedList.length} 张</span>` : ''}
+              ${pendingList.length > 0 ? `<span class="tag" style="background:var(--primary-soft);color:var(--primary);">+${pendingList.length} 张待存</span>` : ''}
             </div>
             <div class="inv-card-item" title="${escapeHtml(inv.item)}">${escapeHtml(inv.item)}</div>
-            ${pending && pending.reason ? `<div class="inv-card-reason">匹配依据：${escapeHtml(pending.reason)}</div>` : ''}
+            ${reasons.length > 0 ? `<div class="inv-card-reason">${escapeHtml(reasons[reasons.length - 1])}</div>` : ''}
           </div>
-          <div class="inv-slot">${thumb ? `<img src="${thumb}">` : '拖入实物'}</div>
+          <div class="inv-slots">${slotsHtml}</div>
         </div>
       `;
     }).join('');
@@ -984,9 +1009,12 @@
     renderPairInvoices();
   }
 
-  function unpairSeq(e, seq) {
+  function removePendingPhoto(e, seq, pIdx) {
     e.stopPropagation();
-    delete state.pendingPairs[seq];
+    const arr = state.pendingPairs[seq];
+    if (!arr) return;
+    arr.splice(pIdx, 1);
+    if (arr.length === 0) delete state.pendingPairs[seq];
     renderPairInvoices();
     renderPairPhotos();
     updatePairFooter();
@@ -1020,8 +1048,8 @@
   }
 
   function findAssignedSeqForPhoto(photoPath) {
-    for (const [seq, rec] of Object.entries(state.pendingPairs)) {
-      if (rec.photoPath === photoPath) return parseInt(seq, 10);
+    for (const [seq, arr] of Object.entries(state.pendingPairs)) {
+      if (Array.isArray(arr) && arr.some(rec => rec.photoPath === photoPath)) return parseInt(seq, 10);
     }
     return null;
   }
@@ -1072,47 +1100,59 @@
 
   function clickPhotoToPair(idx) {
     if (state.selectedInvSeq === null) {
-      const next = state.pairInvoices.find(x => !x.paired && !state.pendingPairs[x.seq]);
-      if (!next) { alert('左侧已没有待配对的发票。'); return; }
-      state.selectedInvSeq = next.seq;
+      const next = state.pairInvoices.find(x => !x.paired && !(state.pendingPairs[x.seq] && state.pendingPairs[x.seq].length));
+      if (!next) {
+        const anyInv = state.pairInvoices[0];
+        if (!anyInv) { alert('请先在左侧选择包含发票的文件夹。'); return; }
+        state.selectedInvSeq = anyInv.seq;
+      } else {
+        state.selectedInvSeq = next.seq;
+      }
     }
+    // 保持当前选中发票不自动跳走，方便同一张发票连续点选多张实物照；点左侧即可切换下一张发票
     assignPhotoToSeq(state.selectedInvSeq, idx, '手动点击');
-    // 自动跳到下一张未配对发票，连续点选超快
-    const next = state.pairInvoices.find(x => !x.paired && !state.pendingPairs[x.seq]);
-    state.selectedInvSeq = next ? next.seq : null;
-    renderPairInvoices();
   }
 
   function assignPhotoToSeq(seq, photoIdx, reason) {
     const pho = state.pairPhotos[photoIdx];
     if (!pho) return;
-    // 确保一张照片不同时绑定两张发票
-    for (const [k, v] of Object.entries(state.pendingPairs)) {
-      if (v.photoPath === pho.path) delete state.pendingPairs[k];
+    // 若该照片之前已挂在其他发票下，先移出；同一张发票下则追加（支持一票多图）
+    for (const [k, arr] of Object.entries(state.pendingPairs)) {
+      if (!Array.isArray(arr)) continue;
+      const filtered = arr.filter(v => v.photoPath !== pho.path);
+      if (filtered.length === 0) delete state.pendingPairs[k];
+      else state.pendingPairs[k] = filtered;
     }
-    state.pendingPairs[seq] = { photoPath: pho.path, thumb: pho.thumb, name: pho.name, reason };
+    if (!state.pendingPairs[seq]) state.pendingPairs[seq] = [];
+    state.pendingPairs[seq].push({ photoPath: pho.path, thumb: pho.thumb, name: pho.name, reason });
     renderPairInvoices();
     renderPairPhotos();
     updatePairFooter();
   }
 
   function updatePairFooter() {
-    const count = Object.keys(state.pendingPairs).length;
+    const invCount = Object.keys(state.pendingPairs).length;
+    const photoCount = Object.values(state.pendingPairs).reduce((s, arr) => s + (Array.isArray(arr) ? arr.length : 0), 0);
     const maxMb = parseFloat(document.getElementById('maxMbSelect').value || '0');
     const limTxt = maxMb > 0 ? `，保存时自动压缩至 ≤ ${maxMb} MB` : '';
-    document.getElementById('pairProgress').textContent = count > 0
-      ? `已预配对 ${count} 组实物照${limTxt}`
-      : '点击或拖拽右侧实物照到左侧发票即可配对';
-    document.getElementById('btnApplyPairs').disabled = count === 0;
+    document.getElementById('pairProgress').textContent = photoCount > 0
+      ? `已预配对 ${invCount} 张发票 / 共 ${photoCount} 张实物照${limTxt}`
+      : '支持一票多图：选中左侧发票后连续点击右侧照片，或直接拖到对应发票上';
+    document.getElementById('btnApplyPairs').disabled = photoCount === 0;
   }
 
   async function applyAllPairings() {
     const entries = Object.entries(state.pendingPairs);
     if (entries.length === 0) return;
-    const pairs = entries.map(([seq, rec]) => {
+    const pairs = [];
+    entries.forEach(([seq, arr]) => {
       const inv = state.pairInvoices.find(x => x.seq === parseInt(seq, 10));
-      return { invoice_path: inv ? inv.invoice_path : '', photo_path: rec.photoPath };
-    }).filter(x => x.invoice_path);
+      if (!inv || !Array.isArray(arr)) return;
+      arr.forEach(rec => {
+        pairs.push({ invoice_path: inv.invoice_path, photo_path: rec.photoPath });
+      });
+    });
+    if (pairs.length === 0) return;
 
     const maxMb = parseFloat(document.getElementById('maxMbSelect').value || '0');
     const moveSrc = document.getElementById('chkMovePhotos').checked;

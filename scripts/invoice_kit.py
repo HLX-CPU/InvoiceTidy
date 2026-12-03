@@ -65,9 +65,9 @@ DEFAULT_DPI = 250
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
 PDF_EXTS = {".pdf"}
 
-# 匹配已有标准命名：<序号>-<金额>.png / <序号>-<金额>-01.png / <序号>-<金额>-实物.jpg / <序号>-<金额>-发票.jpg
+# 匹配已有标准命名：<序号>-<金额>.png / <序号>-<金额>-01.png / <序号>-<金额>-实物.jpg / <序号>-<金额>-实物-2.jpg
 STD_NAME_RE = re.compile(
-    r"^(?P<seq>\d+)-(?P<amount>\d+(?:\.\d{1,2})?)(?:-(?P<tag>实物|发票|\d{2}))?$"
+    r"^(?P<seq>\d+)-(?P<amount>\d+(?:\.\d{1,2})?)(?:-(?P<tag>实物(?:-\d+)?|发票|\d{2}))?$"
 )
 
 CN_DIGITS = {
@@ -556,14 +556,21 @@ def pair_physical_photo(
     move_source: bool = False,
 ) -> Path:
     """
-    将实物照片按对应发票命名规范保存为 <序号>-<金额>-实物.jpg（并按需压缩至 max_mb 以内）。
+    将实物照片按对应发票命名规范保存为 <序号>-<金额>-实物.jpg；
+    若同一张发票已存在实物照，则自动递增命名为 <序号>-<金额>-实物-2.jpg、-3.jpg，绝不覆盖。
     """
     inv = Path(invoice_path).resolve()
     src = Path(photo_path).resolve()
     m = STD_NAME_RE.match(inv.stem)
     if not m:
         raise ValueError(f"发票文件名不符合标准格式: {inv.name}")
-    target = inv.parent / f"{m.group('seq')}-{m.group('amount')}-实物.jpg"
+
+    base = f"{m.group('seq')}-{m.group('amount')}-实物"
+    target = inv.parent / f"{base}.jpg"
+    idx = 2
+    while target.exists():
+        target = inv.parent / f"{base}-{idx}.jpg"
+        idx += 1
 
     with Image.open(src) as raw_im:
         im = ImageOps.exif_transpose(raw_im)
@@ -697,7 +704,7 @@ def scan_existing_batch(batch_root: Path) -> dict[str, Any]:
             if not entries:
                 missing_seqs.append(s)
                 continue
-            inv_entries = [e for e in entries if e["tag"] != "实物"]
+            inv_entries = [e for e in entries if not str(e["tag"]).startswith("实物")]
             chosen = inv_entries[0] if inv_entries else entries[0]
             try:
                 total += Decimal(chosen["amount"])

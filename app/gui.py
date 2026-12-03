@@ -311,10 +311,10 @@ class InvoiceTidyApi:
             if isinstance(rec, dict) and "seq" in rec:
                 meta_by_seq[int(rec["seq"])] = rec
 
-        # 找出所有已有实物照的序号集合
-        paired_seqs: dict[int, Path] = {}
+        # 找出所有已有实物照的序号集合（支持一票多图：-实物.jpg / -实物-2.jpg）
+        paired_seqs: dict[int, list[Path]] = {}
         invoice_files: list[tuple[int, str, Path]] = []
-        for p in folder.iterdir():
+        for p in sorted(folder.iterdir(), key=lambda x: x.name):
             if not p.is_file() or p.suffix.lower() not in kit.IMAGE_EXTS:
                 continue
             m = kit.STD_NAME_RE.match(p.stem)
@@ -323,8 +323,8 @@ class InvoiceTidyApi:
             seq = int(m.group("seq"))
             amt = m.group("amount")
             tag = m.group("tag") or ""
-            if tag == "实物":
-                paired_seqs[seq] = p
+            if tag.startswith("实物"):
+                paired_seqs.setdefault(seq, []).append(p)
             elif tag in ("", "发票", "01"):
                 invoice_files.append((seq, amt, p))
 
@@ -334,15 +334,18 @@ class InvoiceTidyApi:
             mrec = meta_by_seq.get(seq, {})
             item_desc = str(mrec.get("item") or "").strip()
             seller = str(mrec.get("seller") or "").strip()
-            # 若账本里还没有物品摘要（如历史旧发票），用轻量 OCR 补抽一次（仅对未配对的）
-            if not item_desc and seq not in paired_seqs:
+            existing_photos = paired_seqs.get(seq, [])
+            if not item_desc and not existing_photos:
                 try:
                     parsed = kit.try_ocr_image_invoice(inv_path)
                     item_desc = parsed.item_summary or ""
                     seller = seller or parsed.seller or ""
                 except Exception:
                     pass
-            paired_path = paired_seqs.get(seq)
+            paired_thumbs = [
+                {"name": pp.name, "thumb": _make_thumb_data_url(pp, max_side=200, quality=70)}
+                for pp in existing_photos
+            ]
             items.append({
                 "seq": seq,
                 "amount": amt,
@@ -351,9 +354,9 @@ class InvoiceTidyApi:
                 "size_mb": round(inv_path.stat().st_size / (1024 * 1024), 2),
                 "item": item_desc or seller or "点击查看发票",
                 "seller": seller,
-                "paired": paired_path is not None,
-                "paired_name": paired_path.name if paired_path else "",
-                "paired_thumb": _make_thumb_data_url(paired_path, max_side=240, quality=70) if paired_path else "",
+                "paired": len(existing_photos) > 0,
+                "paired_count": len(existing_photos),
+                "paired_photos": paired_thumbs,
             })
 
         return {"folder": str(folder), "invoices": items}
@@ -554,7 +557,7 @@ class InvoiceTidyApi:
             "待配对发票列表：\n" + "\n".join(inv_lines) + "\n\n"
             "请严格只返回一个 JSON 数组（不要加任何多余解释或 Markdown 代码块以外的文字），格式如下：\n"
             '[{"seq": 30, "photo_index": 0, "reason": "简短中文匹配依据（12字以内）"}]\n'
-            "规则：每张实物照片最多匹配一张发票；无法确定的宁可不匹配也不要乱配。"
+            "规则：同一张发票允许匹配多张实物照片（如一张发票包含多种物品，分别拍了多张照片）；每张实物照片最多归属一张发票；无法确定的宁可不匹配也不要乱配。"
         )
 
         content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
