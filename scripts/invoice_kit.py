@@ -30,7 +30,7 @@ import tempfile
 from typing import Any, Optional
 
 from pypdf import PdfReader
-from PIL import Image
+from PIL import Image, ImageOps
 
 META_FILENAME = ".invoice-batch.json"
 APP_HOME = Path.home() / ".invoicetidy"
@@ -448,7 +448,148 @@ def try_ocr_image_invoice(img_path: Path) -> ParsedInvoice:
     )
 
 
-def render_pdf_to_pngs(pdf_path: Path, out_dir: Path, base_stem: str, pages: int, dpi: int = DEFAULT_DPI) -> list[Path]:
+def compress_image_to_limit(img_path: Path, max_mb: float = 0.0, force_jpeg: bool = False) -> dict[str, Any]:
+    """
+    将发票 PNG 或实物 JPG 智能压缩至 max_mb (MB) 以内：
+    - max_mb <= 0 或当前体积已达标：原样不动（不损耗画质）。
+    - JPG（实物照）：自动 EXIF 纠偏 -> 优先高质量二分降质 (92..60) -> 仍超限则等比缩边。
+    - PNG（发票图）：优先 optimize + 调色板无损/高保真压缩 -> 仍超限则等比温和缩边，确保文字清晰。
+    """
+    orig_bytes = img_path.stat().st_size
+    if not max_mb or max_mb <= 0:
+        return {"path": str(img_path), "orig_bytes": orig_bytes, "final_bytes": orig_bytes, "compressed": False}
+
+    limit_bytes = int(max_mb * 1024 * 1024)
+    if orig_bytes <= limit_bytes and not force_jpeg:
+        return {"path": str(img_path), "orig_bytes": orig_bytes, "final_bytes": orig_bytes, "compressed": False}
+
+    suffix = ".jpg" if force_jpeg else img_path.suffix.lower()
+    with Image.open(img_path) as raw_im:
+        im = ImageOps.exif_transpose(raw_im)
+        if suffix in (".jpg", ".jpeg"):
+            if im.mode not in ("RGB", "L"):
+                im = im.convert("RGB")
+            cur_im = im
+            # 最多缩边 6 轮，每轮内二分寻找最高可用质量
+            for _ in range(7):
+                lo, hi = 55, 92
+                best_bytes = None
+                while lo <= hi:
+                    mid = (lo + hi) // 2
+                    buf = __import__("io").BytesIO()
+                    cur_im.save(buf, format="JPEG", quality=mid, optimize=True, progressive=True)
+                    data = buf.getvalue()
+                    if len(data) <= limit_bytes:
+                        best_bytes = data
+                        lo = mid + 1
+                    else:
+                        hi = mid - 1
+                if best_bytes is not None:
+                    img_path.write_bytes(best_bytes)
+                    return {"path": str(img_path), "orig_bytes": orig_bytes, "final_bytes": len(best_bytes), "compressed": True}
+                # 质量降到 55 仍超限，等比缩放长边至 0.82
+                nw, nh = max(600, int(cur_im.width * 0.82)), max(600, int(cur_im.height * 0.82))
+                if (nw, nh) == cur_im.size:
+                    break
+                cur_im = cur_im.resize((nw, nh), Image.Resampling.LANCZOS)
+            # 兜底写出当前最小版本
+            buf = __import__("io").BytesIO()
+            cur_im.save(buf, format="JPEG", quality=55, optimize=True)
+            data = buf.getvalue()
+            img_path.write_bytes(data)
+            return {"path": str(img_path), "orig_bytes": orig_bytes, "final_bytes": len(data), "compressed": True}
+
+        # PNG（主要用于发票高清图：先 optimize -> 再 256 色自适应调色板 -> 仍超限再温和缩边）
+        cur_im = im.convert("RGB") if im.mode in ("RGBA", "CMYK", "P") else im
+        for step in range(6):
+            # 1) 直接 optimize
+            buf = __import__("io").BytesIO()
+            cur_im.save(buf, format="PNG", optimize=True, compress_level=9)
+            data = buf.getvalue()
+            if len(data) <= limit_bytes:
+                img_path.write_bytes(data)
+                return {"path": str(img_path), "orig_bytes": orig_bytes, "final_bytes": len(data), "compressed": True}
+            # 2) 自适应调色板量化（对红章+白底+黑字发票体积缩小极明显且文字锐利）
+            q_im = cur_im.convert("P", palette=Image.Palette.ADAPTIVE, colors=128)
+            buf2 = __import__("io").BytesIO()
+            q_im.save(buf2, format="PNG", optimize=True, compress_level=9)
+            data2 = buf2.getvalue()
+            if len(data2) <= limit_bytes:
+                img_path.write_bytes(data2)
+                return {"path": str(img_path), "orig_bytes": orig_bytes, "final_bytes": len(data2), "compressed": True}
+            # 3) 温和缩边
+            nw, nh = max(900, int(cur_im.width * 0.85)), max(600, int(cur_im.height * 0.85))
+            if (nw, nh) == cur_im.size:
+                img_path.write_bytes(data2 if len(data2) < len(data) else data)
+                return {"path": str(img_path), "orig_bytes": orig_bytes, "final_bytes": min(len(data2), len(data)), "compressed": True}
+            cur_im = cur_im.resize((nw, nh), Image.Resampling.LANCZOS)
+
+        buf = __import__("io").BytesIO()
+        cur_im.convert("P", palette=Image.Palette.ADAPTIVE, colors=128).save(buf, format="PNG", optimize=True, compress_level=9)
+        data = buf.getvalue()
+        img_path.write_bytes(data)
+        return {"path": str(img_path), "orig_bytes": orig_bytes, "final_bytes": len(data), "compressed": True}
+
+
+def compress_folder_images(folder: Path, max_mb: float) -> dict[str, Any]:
+    """将指定文件夹中所有超过 max_mb 的发票 PNG 和实物 JPG 批量压缩至上限以内。"""
+    if not folder.is_dir() or not max_mb or max_mb <= 0:
+        return {"checked": 0, "compressed": 0, "saved_bytes": 0}
+    checked = 0
+    compressed = 0
+    saved = 0
+    for p in sorted(folder.iterdir()):
+        if not p.is_file() or p.suffix.lower() not in IMAGE_EXTS:
+            continue
+        checked += 1
+        r = compress_image_to_limit(p, max_mb=max_mb)
+        if r["compressed"]:
+            compressed += 1
+            saved += max(0, r["orig_bytes"] - r["final_bytes"])
+    return {"checked": checked, "compressed": compressed, "saved_bytes": saved}
+
+
+def pair_physical_photo(
+    invoice_path: Path,
+    photo_path: Path,
+    max_mb: float = 0.0,
+    move_source: bool = False,
+) -> Path:
+    """
+    将实物照片按对应发票命名规范保存为 <序号>-<金额>-实物.jpg（并按需压缩至 max_mb 以内）。
+    """
+    inv = Path(invoice_path).resolve()
+    src = Path(photo_path).resolve()
+    m = STD_NAME_RE.match(inv.stem)
+    if not m:
+        raise ValueError(f"发票文件名不符合标准格式: {inv.name}")
+    target = inv.parent / f"{m.group('seq')}-{m.group('amount')}-实物.jpg"
+
+    with Image.open(src) as raw_im:
+        im = ImageOps.exif_transpose(raw_im)
+        if im.mode != "RGB":
+            im = im.convert("RGB")
+        im.save(target, format="JPEG", quality=92, optimize=True, progressive=True)
+
+    if max_mb and max_mb > 0:
+        compress_image_to_limit(target, max_mb=max_mb, force_jpeg=True)
+
+    if move_source and src != target and src.exists():
+        try:
+            src.unlink()
+        except OSError:
+            pass
+    return target
+
+
+def render_pdf_to_pngs(
+    pdf_path: Path,
+    out_dir: Path,
+    base_stem: str,
+    pages: int,
+    dpi: int = DEFAULT_DPI,
+    max_mb: float = 0.0,
+) -> list[Path]:
     pdftoppm = find_pdftoppm()
     out_dir.mkdir(parents=True, exist_ok=True)
     generated: list[Path] = []
@@ -468,6 +609,8 @@ def render_pdf_to_pngs(pdf_path: Path, out_dir: Path, base_stem: str, pages: int
             raise RuntimeError(f"渲染输出异常: {target}")
         with Image.open(target) as im:
             im.verify()
+        if max_mb and max_mb > 0:
+            compress_image_to_limit(target, max_mb=max_mb)
         generated.append(target)
     return generated
 
@@ -656,6 +799,7 @@ def process_files_into_batch(
     archive_pdf: bool = False,
     move_images: bool = False,
     write_csv: bool = False,
+    max_mb: float = 0.0,
 ) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     parsed_list: list[ParsedInvoice] = []
@@ -727,7 +871,7 @@ def process_files_into_batch(
         base_stem = f"{seq}-{item.amount}"
 
         if item.file_type == "pdf":
-            outputs = render_pdf_to_pngs(src, out_dir, base_stem, item.pages, dpi=dpi)
+            outputs = render_pdf_to_pngs(src, out_dir, base_stem, item.pages, dpi=dpi, max_mb=max_mb)
             if archive_pdf:
                 arch_dir = batch_root / "原始PDF"
                 arch_dir.mkdir(parents=True, exist_ok=True)
@@ -740,6 +884,8 @@ def process_files_into_batch(
                 raise FileExistsError(f"目标文件已存在: {dst}")
             with Image.open(src) as im:
                 im.save(dst, format="PNG")
+            if max_mb and max_mb > 0:
+                compress_image_to_limit(dst, max_mb=max_mb)
             if move_images and src.resolve() != dst.resolve():
                 src.unlink()
             outputs = [dst]
@@ -833,6 +979,7 @@ def cmd_new_batch(args: argparse.Namespace) -> int:
         dpi=args.dpi,
         keep_order=args.keep_order,
         archive_pdf=args.archive_pdf,
+        max_mb=getattr(args, "max_mb", 0.0),
     )
 
     # 可选：把本批总金额附加到新建目录名后（如 十二月物资验收-359.55）
@@ -883,6 +1030,7 @@ def cmd_append(args: argparse.Namespace) -> int:
         dpi=args.dpi,
         keep_order=args.keep_order,
         archive_pdf=args.archive_pdf,
+        max_mb=getattr(args, "max_mb", 0.0),
     )
     res["previous_max_seq"] = scan["global_max_seq"]
 
@@ -1147,6 +1295,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_new.add_argument("--name", default="", help="新建批次目录名（默认当天日期）")
     p_new.add_argument("--inputs", nargs="+", required=True, help="输入的 PDF/图片/文件夹")
     p_new.add_argument("--dpi", type=int, default=DEFAULT_DPI)
+    p_new.add_argument("--max-mb", type=float, default=0.0, help="单张图片体积上限(MB)，0表示不限制")
     p_new.add_argument("--keep-order", action="store_true", help="按传入顺序编号（默认按开票日期排序）")
     p_new.add_argument("--archive-pdf", action="store_true", help="将原 PDF 复制归档到 原始PDF/")
     p_new.add_argument("--append-total-to-dir", action="store_true", help="在新建目录名末尾拼接总金额")
@@ -1159,6 +1308,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_app.add_argument("--auto-sub-dir", action="store_true", help="自动按 第N次发票发送 递增建子目录")
     p_app.add_argument("--inputs", nargs="+", required=True, help="输入的 PDF/图片/文件夹")
     p_app.add_argument("--dpi", type=int, default=DEFAULT_DPI)
+    p_app.add_argument("--max-mb", type=float, default=0.0, help="单张图片体积上限(MB)，0表示不限制")
     p_app.add_argument("--keep-order", action="store_true")
     p_app.add_argument("--archive-pdf", action="store_true")
     p_app.add_argument("--append-total-to-dir", action="store_true")

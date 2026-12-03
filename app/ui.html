@@ -21,7 +21,6 @@
     --warn: #d97706;
     --warn-soft: #fffbeb;
     --danger: #dc2626;
-    --danger-soft: #fef2f2;
     --radius: 8px;
   }
 
@@ -35,23 +34,82 @@
     overflow: hidden;
   }
 
-  .app {
+  .app { display: flex; flex-direction: column; height: 100vh; }
+
+  /* 顶部极简导航栏 */
+  .nav {
     display: flex;
-    flex-direction: column;
-    height: 100vh;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 20px;
+    height: 44px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+    flex-shrink: 0;
+  }
+  .tabs { display: flex; align-items: center; gap: 4px; height: 100%; }
+  .tab-btn {
+    height: 100%;
+    padding: 0 14px;
+    border: none;
+    background: transparent;
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--text-muted);
+    cursor: pointer;
+    position: relative;
+    transition: color 0.15s;
+  }
+  .tab-btn:hover { color: var(--text); }
+  .tab-btn.active { color: var(--primary); }
+  .tab-btn.active::after {
+    content: "";
+    position: absolute;
+    left: 12px; right: 12px; bottom: 0;
+    height: 2px;
+    background: var(--primary);
+    border-radius: 2px 2px 0 0;
+  }
+  .nav-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  .size-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  .size-pill select {
+    border: none;
+    background: transparent;
+    color: var(--primary);
+    font-weight: 600;
+    font-size: 12px;
+    outline: none;
+    cursor: pointer;
+    font-family: inherit;
   }
 
-  /* 上半区：拖拽区 / 结果列表 */
+  .view { flex: 1; display: none; flex-direction: column; overflow: hidden; }
+  .view.active { display: flex; }
+
+  /* ============ 视图 1：发票整理 ============ */
   .stage {
     flex: 1;
-    min-height: 220px;
+    min-height: 200px;
     position: relative;
     display: flex;
     flex-direction: column;
     background: var(--bg);
     overflow: hidden;
   }
-
   .dropzone {
     flex: 1;
     display: flex;
@@ -59,7 +117,7 @@
     align-items: center;
     justify-content: center;
     gap: 10px;
-    margin: 16px 20px 12px;
+    margin: 14px 20px 10px;
     border-radius: 12px;
     border: 1.5px dashed transparent;
     transition: all 0.18s ease;
@@ -71,16 +129,8 @@
     background: var(--primary-soft);
     border-color: var(--primary);
   }
-  .drop-title {
-    font-size: 16px;
-    font-weight: 500;
-    color: var(--text);
-    letter-spacing: 0.2px;
-  }
-  .drop-sub {
-    font-size: 12px;
-    color: var(--text-light);
-  }
+  .drop-title { font-size: 16px; font-weight: 500; color: var(--text); }
+  .drop-sub { font-size: 12px; color: var(--text-light); }
   .drop-badge {
     margin-top: 4px;
     padding: 4px 12px;
@@ -92,15 +142,7 @@
   }
   .drop-badge strong { color: var(--primary); font-weight: 600; }
 
-  /* 结果列表态 */
-  .result-wrap {
-    flex: 1;
-    display: none;
-    flex-direction: column;
-    overflow: hidden;
-    border-bottom: 1px solid transparent;
-    transition: background 0.15s;
-  }
+  .result-wrap { flex: 1; display: none; flex-direction: column; overflow: hidden; }
   .result-wrap.active { display: flex; }
   .dropzone.hidden { display: none; }
 
@@ -108,417 +150,454 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 10px 20px;
+    padding: 9px 20px;
     background: var(--bg-subtle);
     border-bottom: 1px solid var(--border);
     font-size: 12px;
     color: var(--text-muted);
   }
-  .summary-stats {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    flex-wrap: wrap;
-  }
-  .stat-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    font-weight: 500;
-  }
+  .summary-stats { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .stat-pill { display: inline-flex; align-items: center; gap: 4px; font-weight: 500; }
   .stat-pill.ok { color: var(--success); }
   .stat-pill.dup { color: var(--warn); }
   .stat-pill.rev { color: var(--text-muted); }
   .stat-money { color: var(--text); font-weight: 600; }
 
-  .list-body {
-    flex: 1;
-    overflow-y: auto;
-    padding: 6px 12px;
-  }
-  .list-body::-webkit-scrollbar { width: 6px; }
-  .list-body::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 3px; }
+  .list-body { flex: 1; overflow-y: auto; padding: 6px 12px; }
+  .list-body::-webkit-scrollbar, .pane-body::-webkit-scrollbar { width: 6px; }
+  .list-body::-webkit-scrollbar-thumb, .pane-body::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 3px; }
 
   .item-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 9px 10px;
+    padding: 8px 10px;
     border-radius: var(--radius);
     transition: background 0.12s;
     gap: 10px;
   }
   .item-row:hover { background: var(--bg-subtle); }
-
-  .item-left {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-width: 0;
-    flex: 1;
-  }
+  .item-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
   .item-seq {
-    min-width: 30px;
-    height: 22px;
-    padding: 0 6px;
-    border-radius: 6px;
-    background: var(--primary-soft);
-    color: var(--primary);
-    font-weight: 600;
-    font-size: 12px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
+    min-width: 30px; height: 22px; padding: 0 6px; border-radius: 6px;
+    background: var(--primary-soft); color: var(--primary);
+    font-weight: 600; font-size: 12px;
+    display: inline-flex; align-items: center; justify-content: center;
   }
   .item-seq.dup { background: var(--warn-soft); color: var(--warn); }
   .item-seq.rev { background: #f3f4f6; color: var(--text-muted); }
-
   .item-info { min-width: 0; flex: 1; }
-  .item-name {
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--text);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .item-meta {
-    font-size: 11.5px;
-    color: var(--text-light);
-    margin-top: 2px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .item-right {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-shrink: 0;
-  }
-  .item-amount {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--text);
-    font-variant-numeric: tabular-nums;
-  }
-  .tag {
-    padding: 2px 8px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 500;
-  }
+  .item-name { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item-meta { font-size: 11.5px; color: var(--text-light); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+  .item-amount { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tag { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 500; }
   .tag.ok { background: var(--success-soft); color: var(--success); }
   .tag.dup { background: var(--warn-soft); color: var(--warn); }
   .tag.rev { background: #f3f4f6; color: var(--text-muted); }
 
   .icon-btn {
-    border: none;
-    background: transparent;
-    color: var(--text-muted);
-    cursor: pointer;
-    padding: 4px 6px;
-    border-radius: 6px;
-    font-size: 12px;
-    transition: all 0.12s;
+    border: none; background: transparent; color: var(--text-muted);
+    cursor: pointer; padding: 4px 7px; border-radius: 6px; font-size: 12px;
   }
   .icon-btn:hover { background: #e5e7eb; color: var(--text); }
 
-  /* 处理中遮罩 */
   .loading-bar {
-    display: none;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    padding: 8px 16px;
-    background: var(--primary-soft);
-    color: var(--primary);
-    font-size: 12px;
-    font-weight: 500;
+    display: none; align-items: center; justify-content: center; gap: 8px;
+    padding: 7px 16px; background: var(--primary-soft); color: var(--primary);
+    font-size: 12px; font-weight: 500;
   }
   .loading-bar.active { display: flex; }
 
-  /* 中部操作栏（图压风格） */
   .toolbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 9px 20px;
-    border-top: 1px solid var(--border);
-    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 20px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
     background: var(--bg);
   }
-  .toolbar-group { display: flex; align-items: center; gap: 16px; }
+  .toolbar-group { display: flex; align-items: center; gap: 14px; }
   .tool-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    border: none;
-    background: transparent;
-    font-size: 13px;
-    cursor: pointer;
-    color: var(--text-muted);
-    padding: 3px 4px;
-    border-radius: 6px;
-    transition: color 0.15s;
+    display: inline-flex; align-items: center; gap: 5px;
+    border: none; background: transparent; font-size: 13px;
+    cursor: pointer; color: var(--text-muted); padding: 3px 4px; border-radius: 6px;
   }
   .tool-btn.primary { color: var(--primary); font-weight: 500; }
   .tool-btn.primary:hover { color: var(--primary-hover); }
   .tool-btn:hover { color: var(--text); }
   .tool-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 
-  /* 下半区设置面板 */
-  .settings {
-    background: var(--bg);
-    padding: 12px 20px 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 11px;
-  }
-
-  .row {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
-  }
-  .row-label {
-    width: 66px;
-    flex-shrink: 0;
-    color: var(--text-muted);
-    font-size: 12.5px;
-  }
-  .row-content {
-    flex: 1;
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    min-width: 0;
-  }
+  .settings { background: var(--bg); padding: 11px 20px 13px; display: flex; flex-direction: column; gap: 10px; }
+  .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .row-label { width: 66px; flex-shrink: 0; color: var(--text-muted); font-size: 12.5px; }
+  .row-content { flex: 1; display: flex; align-items: center; gap: 12px; min-width: 0; flex-wrap: wrap; }
 
   .radio-opt, .check-opt {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    cursor: pointer;
-    font-size: 12.5px;
-    color: var(--text);
-    white-space: nowrap;
+    display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
+    font-size: 12.5px; color: var(--text); white-space: nowrap;
   }
-  input[type="radio"], input[type="checkbox"] {
-    accent-color: var(--primary);
-    width: 14px;
-    height: 14px;
-    cursor: pointer;
-  }
+  input[type="radio"], input[type="checkbox"] { accent-color: var(--primary); width: 14px; height: 14px; cursor: pointer; }
 
   .text-input, .select-input {
-    height: 30px;
-    padding: 0 10px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    font-size: 12.5px;
-    color: var(--text);
-    background: var(--bg);
-    outline: none;
-    transition: border-color 0.15s;
-    font-family: inherit;
+    height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: 6px;
+    font-size: 12.5px; color: var(--text); background: var(--bg); outline: none; font-family: inherit;
   }
   .text-input:focus, .select-input:focus { border-color: var(--primary); }
   .grow { flex: 1; min-width: 140px; }
 
   .small-btn {
-    height: 30px;
-    padding: 0 12px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--bg-subtle);
-    color: var(--text);
-    font-size: 12px;
-    cursor: pointer;
-    white-space: nowrap;
-    transition: all 0.12s;
+    height: 30px; padding: 0 11px; border: 1px solid var(--border); border-radius: 6px;
+    background: var(--bg-subtle); color: var(--text); font-size: 12px; cursor: pointer; white-space: nowrap;
   }
   .small-btn:hover { border-color: var(--border-strong); background: #f1f5f9; }
+  .small-btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 500; }
+  .small-btn.primary:hover { background: var(--primary-hover); }
+  .small-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
   .toggle-more {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 4px;
-    color: var(--text-muted);
-    font-size: 12px;
-    cursor: pointer;
-    padding: 2px 0;
+    display: flex; align-items: center; justify-content: center;
+    color: var(--text-muted); font-size: 12px; cursor: pointer; padding: 2px 0;
     border-top: 1px solid #f3f4f6;
   }
   .toggle-more:hover { color: var(--text); }
-
-  .more-panel {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
+  .more-panel { display: flex; flex-direction: column; gap: 9px; }
   .more-panel.collapsed { display: none; }
 
   .preview-line {
-    font-size: 11.5px;
-    color: var(--text-light);
-    padding-left: 78px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    font-size: 11.5px; color: var(--text-light); padding-left: 78px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .preview-line code {
-    color: var(--primary);
-    font-family: Consolas, "Microsoft YaHei UI", monospace;
-    background: var(--primary-soft);
-    padding: 1px 5px;
-    border-radius: 4px;
+    color: var(--primary); font-family: Consolas, "Microsoft YaHei UI", monospace;
+    background: var(--primary-soft); padding: 1px 5px; border-radius: 4px;
   }
+
+  /* ============ 视图 2：实物配对 ============ */
+  .pair-top {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 18px; border-bottom: 1px solid var(--border); background: var(--bg-subtle);
+  }
+  .pair-main {
+    flex: 1; display: grid; grid-template-columns: 1fr 1fr; overflow: hidden;
+  }
+  .pane {
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .pane:first-child { border-right: 1px solid var(--border); }
+  .pane-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 14px; border-bottom: 1px solid #f1f5f9; font-size: 12px; color: var(--text-muted);
+    background: var(--bg);
+  }
+  .pane-body { flex: 1; overflow-y: auto; padding: 10px 12px; }
+  .pane-body.drag-over { background: var(--primary-soft); }
+
+  .inv-card {
+    display: flex; align-items: center; gap: 10px;
+    padding: 9px 10px; margin-bottom: 8px;
+    border: 1.5px solid var(--border); border-radius: 8px;
+    background: var(--bg); cursor: pointer; transition: all 0.14s;
+  }
+  .inv-card:hover { border-color: var(--border-strong); }
+  .inv-card.selected { border-color: var(--primary); background: var(--primary-soft); }
+  .inv-card.drag-target { border-color: var(--primary); border-style: dashed; background: var(--primary-soft); }
+  .inv-card.done { opacity: 0.65; background: var(--bg-subtle); }
+
+  .inv-card-info { flex: 1; min-width: 0; }
+  .inv-card-title { font-size: 12.5px; font-weight: 600; color: var(--text); display: flex; align-items: center; gap: 6px; }
+  .inv-card-item { font-size: 12px; color: var(--text-muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .inv-card-reason { font-size: 11px; color: var(--primary); margin-top: 2px; }
+
+  .inv-slot {
+    width: 54px; height: 54px; border-radius: 6px; flex-shrink: 0;
+    border: 1.5px dashed var(--border-strong);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 11px; color: var(--text-light); overflow: hidden; background: var(--bg-subtle);
+  }
+  .inv-slot img { width: 100%; height: 100%; object-fit: cover; }
+
+  .photo-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px;
+  }
+  .photo-card {
+    border: 1.5px solid var(--border); border-radius: 8px; overflow: hidden;
+    background: var(--bg); cursor: grab; transition: all 0.14s; position: relative;
+  }
+  .photo-card:hover { border-color: var(--primary); transform: translateY(-1px); }
+  .photo-card.assigned { opacity: 0.42; border-style: dashed; }
+  .photo-card img { width: 100%; height: 92px; object-fit: cover; display: block; background: #f3f4f6; }
+  .photo-meta { padding: 5px 7px; font-size: 11px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .photo-badge {
+    position: absolute; top: 5px; right: 5px;
+    padding: 1px 6px; border-radius: 999px;
+    background: rgba(17,24,39,0.72); color: #fff; font-size: 10.5px;
+  }
+  .photo-badge.paired { background: var(--primary); }
+
+  .empty-hint {
+    height: 100%; min-height: 180px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 8px; color: var(--text-light); font-size: 12.5px; text-align: center;
+    border: 1.5px dashed var(--border); border-radius: 10px; cursor: pointer;
+  }
+  .empty-hint:hover { border-color: var(--primary); color: var(--primary); }
+
+  .pair-footer {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 18px; border-top: 1px solid var(--border); background: var(--bg);
+  }
+
+  /* 弹窗 */
+  .modal-mask {
+    position: fixed; inset: 0; background: rgba(15,23,42,0.35);
+    display: none; align-items: center; justify-content: center; z-index: 99;
+  }
+  .modal-mask.open { display: flex; }
+  .modal {
+    width: 440px; background: var(--bg); border-radius: 12px; padding: 18px 20px;
+    box-shadow: 0 20px 50px rgba(0,0,0,0.18); display: flex; flex-direction: column; gap: 12px;
+  }
+  .modal h3 { font-size: 15px; font-weight: 600; }
+  .modal p { font-size: 12px; color: var(--text-muted); line-height: 1.5; }
+  .field { display: flex; flex-direction: column; gap: 5px; }
+  .field label { font-size: 12px; color: var(--text-muted); }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 
   .hidden { display: none !important; }
 </style>
 </head>
 <body>
 <div class="app">
-  <!-- 上半区：拖拽区 / 结果列表 -->
-  <div class="stage" id="stage">
-    <div class="dropzone" id="dropzone" onclick="pickFiles()">
-      <svg class="drop-icon" width="58" height="58" viewBox="0 0 64 64" fill="none">
-        <rect x="8" y="10" width="48" height="44" rx="6" stroke="#9CA3AF" stroke-width="2" stroke-dasharray="5 4"/>
-        <path d="M22 24H42M22 32H36M22 40H30" stroke="#9CA3AF" stroke-width="2.2" stroke-linecap="round"/>
-        <path d="M40 36L46 42M46 42L40 48M46 42H35" stroke="#2563EB" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-      <div class="drop-title">拖入发票开始整理</div>
-      <div class="drop-sub">支持电子发票 PDF 或整个文件夹 · 自动转高清图、标准命名与跨目录查重</div>
-      <div class="drop-badge" id="modeBadge">当前模式：<strong>新批次（从 1 开始）</strong></div>
+  <!-- 顶部导航 -->
+  <div class="nav">
+    <div class="tabs">
+      <button class="tab-btn active" id="tabInvoice" onclick="switchTab('invoice')">发票整理</button>
+      <button class="tab-btn" id="tabPair" onclick="switchTab('pair')">实物配对</button>
     </div>
-
-    <div class="result-wrap" id="resultWrap">
-      <div class="summary-bar">
-        <div class="summary-stats" id="summaryStats"></div>
-        <button class="icon-btn" id="btnOpenLast" onclick="openLastDir()">打开本次文件夹 ↗</button>
+    <div class="nav-right">
+      <div class="size-pill" title="发票 PNG 与实物 JPG 均会自动压缩至该体积以内">
+        <span>单张体积上限</span>
+        <select id="maxMbSelect" onchange="onMaxMbChange()">
+          <option value="0">不限制</option>
+          <option value="0.5">≤ 0.5 MB</option>
+          <option value="1">≤ 1 MB</option>
+          <option value="2">≤ 2 MB</option>
+          <option value="3">≤ 3 MB</option>
+          <option value="5">≤ 5 MB</option>
+        </select>
       </div>
-      <div class="list-body" id="listBody"></div>
-    </div>
-
-    <div class="loading-bar" id="loadingBar">
-      <span>正在解析发票并渲染高清 PNG，请稍候...</span>
+      <button class="small-btn" onclick="compressCurrentDir()" title="把当前目录中超过上限的照片一键瘦身">压缩已有照片</button>
     </div>
   </div>
 
-  <!-- 中部操作栏 -->
-  <div class="toolbar">
-    <div class="toolbar-group">
-      <button class="tool-btn primary" onclick="pickFiles()">
-        <span>＋</span><span>添加发票</span>
-      </button>
-      <button class="tool-btn primary" onclick="pickFolder()">
-        <span>▤</span><span>添加文件夹</span>
-      </button>
-    </div>
-    <div class="toolbar-group">
-      <button class="tool-btn" id="btnClear" onclick="clearList()" disabled>清空列表</button>
-      <button class="tool-btn" id="btnOpenRoot" onclick="openOutputRoot()">打开保存目录</button>
-    </div>
-  </div>
+  <!-- ============ 视图 1：发票整理 ============ -->
+  <div class="view active" id="viewInvoice">
+    <div class="stage" id="stage">
+      <div class="dropzone" id="dropzone" onclick="pickFiles()">
+        <svg class="drop-icon" width="56" height="56" viewBox="0 0 64 64" fill="none">
+          <rect x="8" y="10" width="48" height="44" rx="6" stroke="#9CA3AF" stroke-width="2" stroke-dasharray="5 4"/>
+          <path d="M22 24H42M22 32H36M22 40H30" stroke="#9CA3AF" stroke-width="2.2" stroke-linecap="round"/>
+          <path d="M40 36L46 42M46 42L40 48M46 42H35" stroke="#2563EB" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <div class="drop-title">拖入发票开始整理</div>
+        <div class="drop-sub">支持电子发票 PDF、扫描件 PDF 或截图 · 自动转高清图、限体积、标准命名与查重</div>
+        <div class="drop-badge" id="modeBadge">当前模式：<strong>新批次（从 1 开始）</strong></div>
+      </div>
 
-  <!-- 下半区设置区 -->
-  <div class="settings">
-    <!-- 编号模式 -->
-    <div class="row">
-      <div class="row-label">编号模式</div>
-      <div class="row-content">
-        <label class="radio-opt">
-          <input type="radio" name="mode" value="new" checked onchange="onModeChange()">
-          <span>新批次（从 1 开始）</span>
-        </label>
-        <label class="radio-opt">
-          <input type="radio" name="mode" value="append" onchange="onModeChange()">
-          <span>同批次追加（沿全局最大号）</span>
-        </label>
+      <div class="result-wrap" id="resultWrap">
+        <div class="summary-bar">
+          <div class="summary-stats" id="summaryStats"></div>
+          <button class="icon-btn" id="btnOpenLast" onclick="openLastDir()">打开本次文件夹 ↗</button>
+        </div>
+        <div class="list-body" id="listBody"></div>
+      </div>
+
+      <div class="loading-bar" id="loadingBar">
+        <span id="loadingText">正在解析发票并渲染高清 PNG，请稍候...</span>
       </div>
     </div>
 
-    <!-- 新批次设置行 -->
-    <div class="row" id="newBatchRow">
-      <div class="row-label">批次名称</div>
-      <div class="row-content">
-        <input class="text-input grow" id="newBatchName" type="text" placeholder="留空默认使用今天日期（例如：十二月物资验收）" oninput="updatePreview()">
-        <label class="check-opt">
-          <input type="checkbox" id="chkAppendTotalNew" checked onchange="updatePreview()">
-          <span>文件夹名附带总金额</span>
-        </label>
+    <div class="toolbar">
+      <div class="toolbar-group">
+        <button class="tool-btn primary" onclick="pickFiles()"><span>＋</span><span>添加发票</span></button>
+        <button class="tool-btn primary" onclick="pickFolder()"><span>▤</span><span>添加文件夹</span></button>
+      </div>
+      <div class="toolbar-group">
+        <button class="tool-btn" id="btnClear" onclick="clearList()" disabled>清空列表</button>
+        <button class="tool-btn" onclick="openOutputRoot()">打开保存目录</button>
       </div>
     </div>
 
-    <!-- 同批次追加设置行 -->
-    <div class="row hidden" id="appendBatchRow">
-      <div class="row-label">所属项目</div>
-      <div class="row-content">
-        <select class="select-input grow" id="existingBatchSelect" onchange="updatePreview()"></select>
-        <button class="small-btn" onclick="refreshBatches()" title="刷新项目列表">刷新</button>
-      </div>
-    </div>
-
-    <div class="row hidden" id="appendSubRow">
-      <div class="row-label">存放位置</div>
-      <div class="row-content">
-        <label class="radio-opt">
-          <input type="radio" name="subMode" value="root" checked onchange="onSubModeChange()">
-          <span>直接放入所选目录</span>
-        </label>
-        <label class="radio-opt">
-          <input type="radio" name="subMode" value="auto" onchange="onSubModeChange()">
-          <span>自动新建第N次发送</span>
-        </label>
-        <label class="radio-opt">
-          <input type="radio" name="subMode" value="custom" onchange="onSubModeChange()">
-          <span>指定子文件夹</span>
-        </label>
-        <input class="text-input hidden" id="customSubDir" style="width:150px" placeholder="如 第四次发票发送" oninput="updatePreview()">
-      </div>
-    </div>
-
-    <div class="toggle-more" id="toggleMore" onclick="toggleMorePanel()">
-      <span id="toggleMoreText">▲ 收起更多设置</span>
-    </div>
-
-    <div class="more-panel" id="morePanel">
+    <div class="settings">
       <div class="row">
-        <div class="row-label">输出设置</div>
+        <div class="row-label">编号模式</div>
         <div class="row-content">
-          <label class="radio-opt"><input type="radio" name="dpi" value="200"><span>200 DPI</span></label>
-          <label class="radio-opt"><input type="radio" name="dpi" value="250" checked><span>250 DPI（推荐）</span></label>
-          <label class="radio-opt"><input type="radio" name="dpi" value="300"><span>300 DPI</span></label>
-          <label class="check-opt" style="margin-left:auto;">
-            <input type="checkbox" id="chkWriteCsv">
-            <span>生成明细 CSV</span>
+          <label class="radio-opt">
+            <input type="radio" name="mode" value="new" checked onchange="onModeChange()">
+            <span>新批次（从 1 开始）</span>
           </label>
+          <label class="radio-opt">
+            <input type="radio" name="mode" value="append" onchange="onModeChange()">
+            <span>同批次追加（沿全局最大号）</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="row" id="newBatchRow">
+        <div class="row-label">批次名称</div>
+        <div class="row-content">
+          <input class="text-input grow" id="newBatchName" type="text" placeholder="留空默认使用今天日期（例如：十二月物资验收）" oninput="updatePreview()">
           <label class="check-opt">
-            <input type="checkbox" id="chkArchivePdf">
-            <span>备份原 PDF</span>
+            <input type="checkbox" id="chkAppendTotalNew" checked onchange="updatePreview()">
+            <span>文件夹名附带总金额</span>
           </label>
         </div>
       </div>
 
-      <div class="row">
-        <div class="row-label">保存目录</div>
+      <div class="row hidden" id="appendBatchRow">
+        <div class="row-label">所属项目</div>
         <div class="row-content">
-          <input class="text-input grow" id="outParentInput" type="text" placeholder="选择保存目录..." onchange="onOutParentChanged()">
-          <button class="small-btn" onclick="pickOutParent()">浏览...</button>
+          <select class="select-input grow" id="existingBatchSelect" onchange="updatePreview()"></select>
+          <button class="small-btn" onclick="refreshBatches()">刷新</button>
         </div>
       </div>
 
-      <div class="preview-line" id="previewLine">命名预览：<code>1-97.74.png</code></div>
+      <div class="row hidden" id="appendSubRow">
+        <div class="row-label">存放位置</div>
+        <div class="row-content">
+          <label class="radio-opt">
+            <input type="radio" name="subMode" value="root" checked onchange="onSubModeChange()">
+            <span>直接放入所选目录</span>
+          </label>
+          <label class="radio-opt">
+            <input type="radio" name="subMode" value="auto" onchange="onSubModeChange()">
+            <span>自动新建第N次发送</span>
+          </label>
+          <label class="radio-opt">
+            <input type="radio" name="subMode" value="custom" onchange="onSubModeChange()">
+            <span>指定子文件夹</span>
+          </label>
+          <input class="text-input hidden" id="customSubDir" style="width:150px" placeholder="如 第四次发票发送" oninput="updatePreview()">
+        </div>
+      </div>
+
+      <div class="toggle-more" onclick="toggleMorePanel()">
+        <span id="toggleMoreText">▲ 收起更多设置</span>
+      </div>
+
+      <div class="more-panel" id="morePanel">
+        <div class="row">
+          <div class="row-label">输出设置</div>
+          <div class="row-content">
+            <label class="radio-opt"><input type="radio" name="dpi" value="200"><span>200 DPI</span></label>
+            <label class="radio-opt"><input type="radio" name="dpi" value="250" checked><span>250 DPI（推荐）</span></label>
+            <label class="radio-opt"><input type="radio" name="dpi" value="300"><span>300 DPI</span></label>
+            <label class="check-opt" style="margin-left:auto;">
+              <input type="checkbox" id="chkWriteCsv">
+              <span>生成明细 CSV</span>
+            </label>
+            <label class="check-opt">
+              <input type="checkbox" id="chkArchivePdf">
+              <span>备份原 PDF</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="row-label">保存目录</div>
+          <div class="row-content">
+            <input class="text-input grow" id="outParentInput" type="text" placeholder="选择保存目录..." onchange="onOutParentChanged()">
+            <button class="small-btn" onclick="pickOutParent()">浏览...</button>
+          </div>
+        </div>
+
+        <div class="preview-line" id="previewLine">命名预览：<code>1-97.74.png</code></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 视图 2：实物配对 ============ -->
+  <div class="view" id="viewPair">
+    <div class="pair-top">
+      <span style="color:var(--text-muted);font-size:12px;white-space:nowrap;">发票目录</span>
+      <input class="text-input grow" id="pairFolderInput" type="text" placeholder="选择已有发票照片的文件夹...">
+      <button class="small-btn" onclick="pickPairFolder()">浏览...</button>
+      <button class="small-btn" onclick="loadPairFolder()">刷新</button>
+      <button class="small-btn primary" id="btnAiPair" onclick="runAiAutoPair()">✨ AI 一键配对</button>
+      <button class="small-btn" onclick="openAiModal()">⚙ AI 设置</button>
+    </div>
+
+    <div class="loading-bar" id="pairLoadingBar">
+      <span id="pairLoadingText">正在加载发票与视觉配对，请稍候...</span>
+    </div>
+
+    <div class="pair-main">
+      <!-- 左侧：发票清单 -->
+      <div class="pane">
+        <div class="pane-head">
+          <span id="pairInvCount">待配对发票：0 张</span>
+          <label class="check-opt" style="font-size:11.5px;color:var(--text-muted);">
+            <input type="checkbox" id="chkShowPaired" onchange="renderPairInvoices()">
+            <span>显示已配对</span>
+          </label>
+        </div>
+        <div class="pane-body" id="pairInvList"></div>
+      </div>
+
+      <!-- 右侧：待配对实物照片池 -->
+      <div class="pane">
+        <div class="pane-head">
+          <span id="pairPhotoCount">实物照片：0 张（可拖入窗口或点击添加）</span>
+          <div style="display:flex;gap:8px;">
+            <button class="icon-btn" style="color:var(--primary);" onclick="pickPairPhotos()">＋ 添加照片</button>
+            <button class="icon-btn" onclick="clearPairPhotos()">清空</button>
+          </div>
+        </div>
+        <div class="pane-body" id="pairPhotoBody"></div>
+      </div>
+    </div>
+
+    <div class="pair-footer">
+      <div style="display:flex;align-items:center;gap:14px;">
+        <span id="pairProgress" style="font-size:12.5px;color:var(--text-muted);">点击或拖拽右侧实物照到左侧发票即可配对</span>
+        <label class="check-opt" style="font-size:12px;color:var(--text-muted);">
+          <input type="checkbox" id="chkMovePhotos">
+          <span>移动原图（默认复制）</span>
+        </label>
+      </div>
+      <div style="display:flex;gap:8px;">
+        <button class="small-btn" onclick="openPairFolder()">打开目录</button>
+        <button class="small-btn primary" id="btnApplyPairs" onclick="applyAllPairings()" disabled>一键应用命名并保存</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- AI 视觉模型配置弹窗 -->
+<div class="modal-mask" id="aiModal">
+  <div class="modal">
+    <h3>AI 视觉自动配对设置</h3>
+    <p>兼容任意 OpenAI 格式视觉接口（如通义千问 Qwen-VL、Gemini、GPT-4o、本地 Ollama）。配置仅保存在本机 <code>~/.invoicetidy/config.json</code>。</p>
+    <div class="field">
+      <label>API Base URL</label>
+      <input class="text-input" id="aiBaseUrl" placeholder="例如：https://dashscope.aliyuncs.com/compatible-mode/v1">
+    </div>
+    <div class="field">
+      <label>API Key（本地 Ollama 可留空）</label>
+      <input class="text-input" id="aiApiKey" type="password" placeholder="sk-...">
+    </div>
+    <div class="field">
+      <label>视觉模型名称</label>
+      <input class="text-input" id="aiModel" placeholder="例如：qwen-vl-max / gemini-2.5-flash / gpt-4o-mini">
+    </div>
+    <div class="modal-actions">
+      <button class="small-btn" onclick="closeAiModal()">取消</button>
+      <button class="small-btn primary" onclick="saveAiModal()">保存配置</button>
     </div>
   </div>
 </div>
 
 <script>
   let state = {
+    activeTab: 'invoice',
     batches: [],
     lastOutDir: '',
     items: [],
@@ -527,32 +606,83 @@
     totalRev: 0,
     totalMoney: 0,
     moreExpanded: true,
+    maxMb: 0,
+    // 实物配对状态
+    pairFolder: '',
+    pairInvoices: [],
+    pairPhotos: [],
+    selectedInvSeq: null,
+    // seq -> { photoPath, thumb, name, reason }
+    pendingPairs: {},
   };
 
-  function getMode() {
-    return document.querySelector('input[name="mode"]:checked').value;
+  function switchTab(tab) {
+    state.activeTab = tab;
+    document.getElementById('tabInvoice').classList.toggle('active', tab === 'invoice');
+    document.getElementById('tabPair').classList.toggle('active', tab === 'pair');
+    document.getElementById('viewInvoice').classList.toggle('active', tab === 'invoice');
+    document.getElementById('viewPair').classList.toggle('active', tab === 'pair');
+    if (tab === 'pair' && !state.pairFolder) {
+      const candidate = state.lastOutDir || document.getElementById('existingBatchSelect').value || document.getElementById('outParentInput').value.trim();
+      if (candidate) {
+        document.getElementById('pairFolderInput').value = candidate;
+        loadPairFolder();
+      }
+    }
   }
 
-  function getSubMode() {
-    return document.querySelector('input[name="subMode"]:checked').value;
+  async function onMaxMbChange() {
+    state.maxMb = parseFloat(document.getElementById('maxMbSelect').value || '0');
+    if (window.pywebview && window.pywebview.api) {
+      await window.pywebview.api.save_settings({ max_mb: state.maxMb });
+    }
   }
 
-  function getDpi() {
-    return parseInt(document.querySelector('input[name="dpi"]:checked').value, 10);
+  async function compressCurrentDir() {
+    const maxMb = parseFloat(document.getElementById('maxMbSelect').value || '0');
+    if (!maxMb || maxMb <= 0) {
+      alert('请先在顶部下拉框选择一个体积上限（例如 ≤ 1 MB 或 ≤ 2 MB）。');
+      return;
+    }
+    const targetDir = state.activeTab === 'pair'
+      ? document.getElementById('pairFolderInput').value.trim()
+      : (state.lastOutDir || document.getElementById('existingBatchSelect').value || document.getElementById('outParentInput').value.trim());
+    if (!targetDir) {
+      alert('请先选择目标目录。');
+      return;
+    }
+    const bar = document.getElementById(state.activeTab === 'pair' ? 'pairLoadingBar' : 'loadingBar');
+    bar.classList.add('active');
+    try {
+      const res = await window.pywebview.api.compress_existing_folder(targetDir, maxMb);
+      if (res.error) {
+        alert(res.error);
+      } else {
+        const savedMb = (res.saved_bytes / (1024 * 1024)).toFixed(2);
+        alert(`压缩完成！共检查 ${res.checked} 张图片，压缩了 ${res.compressed} 张超标图片，共节省 ${savedMb} MB。`);
+        if (state.activeTab === 'pair') await loadPairFolder();
+      }
+    } finally {
+      bar.classList.remove('active');
+    }
   }
+
+  /* ============ 视图 1 逻辑 ============ */
+  function getMode() { return document.querySelector('input[name="mode"]:checked').value; }
+  function getSubMode() { return document.querySelector('input[name="subMode"]:checked').value; }
+  function getDpi() { return parseInt(document.querySelector('input[name="dpi"]:checked').value, 10); }
 
   function getOptions() {
-    const mode = getMode();
-    const sel = document.getElementById('existingBatchSelect');
     return {
-      mode: mode,
+      mode: getMode(),
       out_parent: document.getElementById('outParentInput').value.trim(),
       new_name: document.getElementById('newBatchName').value.trim(),
       append_total_to_dir: document.getElementById('chkAppendTotalNew').checked,
-      batch_root: sel.value || '',
+      batch_root: document.getElementById('existingBatchSelect').value || '',
       sub_mode: getSubMode(),
       custom_sub_dir: document.getElementById('customSubDir').value.trim(),
       dpi: getDpi(),
+      max_mb: parseFloat(document.getElementById('maxMbSelect').value || '0'),
       archive_pdf: document.getElementById('chkArchivePdf').checked,
       write_csv: document.getElementById('chkWriteCsv').checked,
     };
@@ -563,15 +693,12 @@
     document.getElementById('newBatchRow').classList.toggle('hidden', !isNew);
     document.getElementById('appendBatchRow').classList.toggle('hidden', isNew);
     document.getElementById('appendSubRow').classList.toggle('hidden', isNew);
-    if (!isNew && state.batches.length === 0) {
-      refreshBatches();
-    }
+    if (!isNew && state.batches.length === 0) refreshBatches();
     updatePreview();
   }
 
   function onSubModeChange() {
-    const isCustom = getSubMode() === 'custom';
-    document.getElementById('customSubDir').classList.toggle('hidden', !isCustom);
+    document.getElementById('customSubDir').classList.toggle('hidden', getSubMode() !== 'custom');
     updatePreview();
   }
 
@@ -586,7 +713,7 @@
     const badge = document.getElementById('modeBadge');
     const preview = document.getElementById('previewLine');
     if (mode === 'new') {
-      const name = document.getElementById('newBatchName').value.trim() || '2026-12-01_发票整理';
+      const name = document.getElementById('newBatchName').value.trim() || '2026-12-03_发票整理';
       const suffix = document.getElementById('chkAppendTotalNew').checked ? '-总金额' : '';
       badge.innerHTML = '当前模式：<strong>新批次（从 1 开始）</strong>';
       preview.innerHTML = `输出预览：<code>${name}${suffix}\\1-97.74.png</code>`;
@@ -597,12 +724,8 @@
       const bname = cur ? cur.name : '未选择项目';
       const sm = getSubMode();
       let subLabel = '第N次发票发送-总金额\\';
-      if (sm === 'custom') {
-        const cn = document.getElementById('customSubDir').value.trim() || '自定义子目录';
-        subLabel = cn + '\\';
-      } else if (sm === 'root') {
-        subLabel = '';
-      }
+      if (sm === 'custom') subLabel = (document.getElementById('customSubDir').value.trim() || '自定义子目录') + '\\';
+      else if (sm === 'root') subLabel = '';
       badge.innerHTML = `当前模式：<strong>同批次追加（${bname} · 沿最大号 ${cur ? cur.max_seq : 0} → 从 ${nextSeq} 起）</strong>`;
       preview.innerHTML = `输出预览：<code>${bname}\\${subLabel}${nextSeq}-97.74.png</code>`;
     }
@@ -633,7 +756,6 @@
         sel.value = prev;
       } else {
         sel.value = state.batches[0].path;
-        // 如果默认命中的就是用户刚选的具体目标目录（如 第三次发票发送），自动切为“直接放入所选目录”
         if (state.batches[0].is_direct_target) {
           document.querySelector('input[name="subMode"][value="root"]').checked = true;
           onSubModeChange();
@@ -645,9 +767,7 @@
 
   async function onOutParentChanged() {
     const p = document.getElementById('outParentInput').value.trim();
-    if (p && window.pywebview && window.pywebview.api) {
-      await window.pywebview.api.save_default_out_dir(p);
-    }
+    if (p && window.pywebview && window.pywebview.api) await window.pywebview.api.save_default_out_dir(p);
     await refreshBatches();
   }
 
@@ -662,16 +782,12 @@
 
   async function pickFiles() {
     const files = await window.pywebview.api.pick_files();
-    if (files && files.length > 0) {
-      await runProcess(files);
-    }
+    if (files && files.length > 0) await runProcess(files);
   }
 
   async function pickFolder() {
     const dir = await window.pywebview.api.pick_folder('选择包含发票的文件夹');
-    if (dir) {
-      await runProcess([dir]);
-    }
+    if (dir) await runProcess([dir]);
   }
 
   async function runProcess(paths) {
@@ -694,10 +810,7 @@
   }
 
   function handleProcessResult(res) {
-    if (!res || res.error) {
-      alert(res ? res.error : '未知错误');
-      return;
-    }
+    if (!res || res.error) { alert(res ? res.error : '未知错误'); return; }
     state.lastOutDir = res.out_dir || res.batch_root || '';
     (res.added || []).forEach(r => {
       state.items.unshift({
@@ -712,33 +825,25 @@
       state.totalAdded += 1;
       state.totalMoney += parseFloat(r.amount || '0');
     });
-
     (res.duplicates || []).forEach(d => {
       state.items.unshift({
-        status: 'dup',
-        seq: '重复',
+        status: 'dup', seq: '重复',
         name: d.source.split(/[\\/]/).pop(),
         meta: d.reason + (d.existing && d.existing.file ? `（已有：${d.existing.file}）` : ''),
         amount: d.amount ? ('¥' + d.amount) : '',
-        tag: '已拦截',
-        file: d.saved_to || d.source,
+        tag: '已拦截', file: d.saved_to || d.source,
       });
       state.totalDup += 1;
     });
-
     (res.manual_review || []).forEach(m => {
       state.items.unshift({
-        status: 'rev',
-        seq: '核对',
+        status: 'rev', seq: '核对',
         name: m.source.split(/[\\/]/).pop(),
         meta: m.reason || '待人工核对',
-        amount: '',
-        tag: '待核对',
-        file: m.saved_to || m.source,
+        amount: '', tag: '待核对', file: m.saved_to || m.source,
       });
       state.totalRev += 1;
     });
-
     renderList();
   }
 
@@ -749,16 +854,13 @@
     document.getElementById('btnClear').disabled = !hasItems;
     if (!hasItems) return;
 
-    const stats = document.getElementById('summaryStats');
-    stats.innerHTML = `
+    document.getElementById('summaryStats').innerHTML = `
       <span class="stat-pill ok">✓ 已整理 ${state.totalAdded} 张</span>
       <span class="stat-money">合计 ¥${state.totalMoney.toFixed(2)}</span>
       ${state.totalDup ? `<span class="stat-pill dup">! 拦截重复 ${state.totalDup} 张</span>` : ''}
       ${state.totalRev ? `<span class="stat-pill rev">? 待核对 ${state.totalRev} 张</span>` : ''}
     `;
-
-    const body = document.getElementById('listBody');
-    body.innerHTML = state.items.map((it, idx) => `
+    document.getElementById('listBody').innerHTML = state.items.map((it, idx) => `
       <div class="item-row">
         <div class="item-left">
           <span class="item-seq ${it.status}">${it.seq}</span>
@@ -770,65 +872,330 @@
         <div class="item-right">
           <span class="item-amount">${it.amount}</span>
           <span class="tag ${it.status}">${it.tag}</span>
-          ${it.file ? `<button class="icon-btn" onclick="revealItem(${idx})" title="在文件夹中定位">定位</button>` : ''}
+          ${it.file ? `<button class="icon-btn" onclick="revealItem(${idx})">定位</button>` : ''}
         </div>
       </div>
     `).join('');
+  }
+
+  function clearList() {
+    state.items = []; state.totalAdded = 0; state.totalDup = 0; state.totalRev = 0; state.totalMoney = 0;
+    renderList();
+  }
+  function revealItem(idx) { const it = state.items[idx]; if (it && it.file) window.pywebview.api.reveal_file(it.file); }
+  function openLastDir() { if (state.lastOutDir) window.pywebview.api.open_folder(state.lastOutDir); }
+  function openOutputRoot() {
+    const p = state.lastOutDir || document.getElementById('outParentInput').value.trim();
+    if (p) window.pywebview.api.open_folder(p);
+  }
+
+  /* ============ 视图 2：实物配对逻辑 ============ */
+  async function pickPairFolder() {
+    const dir = await window.pywebview.api.pick_folder('选择包含发票图片的文件夹');
+    if (dir) {
+      document.getElementById('pairFolderInput').value = dir;
+      await loadPairFolder();
+    }
+  }
+
+  async function loadPairFolder() {
+    const folder = document.getElementById('pairFolderInput').value.trim();
+    if (!folder) return;
+    state.pairFolder = folder;
+    state.pendingPairs = {};
+    document.getElementById('pairLoadingText').textContent = '正在扫描发票目录并提取物品名称...';
+    document.getElementById('pairLoadingBar').classList.add('active');
+    try {
+      const res = await window.pywebview.api.scan_pairing_folder(folder);
+      if (res.error) { alert(res.error); return; }
+      state.pairInvoices = res.invoices || [];
+      const firstUnpaired = state.pairInvoices.find(x => !x.paired);
+      state.selectedInvSeq = firstUnpaired ? firstUnpaired.seq : null;
+      renderPairInvoices();
+      renderPairPhotos();
+      updatePairFooter();
+    } finally {
+      document.getElementById('pairLoadingBar').classList.remove('active');
+    }
+  }
+
+  function renderPairInvoices() {
+    const showPaired = document.getElementById('chkShowPaired').checked;
+    const list = state.pairInvoices.filter(inv => showPaired || !inv.paired);
+    const unpairedCount = state.pairInvoices.filter(inv => !inv.paired).length;
+    document.getElementById('pairInvCount').textContent = `待配对发票：${unpairedCount} 张（总计 ${state.pairInvoices.length} 张）`;
+
+    const el = document.getElementById('pairInvList');
+    if (list.length === 0) {
+      el.innerHTML = `<div class="empty-hint" onclick="pickPairFolder()"><div>${state.pairInvoices.length ? '该目录所有发票均已配齐实物照 ✓' : '点击选择包含发票图片的文件夹'}</div></div>`;
+      return;
+    }
+
+    el.innerHTML = list.map(inv => {
+      const pending = state.pendingPairs[inv.seq];
+      const isSelected = state.selectedInvSeq === inv.seq;
+      const thumb = pending ? pending.thumb : inv.paired_thumb;
+      return `
+        <div class="inv-card ${isSelected ? 'selected' : ''} ${inv.paired && !pending ? 'done' : ''}"
+             onclick="selectInvoice(${inv.seq})"
+             ondragover="onInvDragOver(event, ${inv.seq})"
+             ondragleave="onInvDragLeave(event)"
+             ondrop="onInvDrop(event, ${inv.seq})">
+          <div class="inv-card-info">
+            <div class="inv-card-title">
+              <span class="item-seq">#${inv.seq}</span>
+              <span>¥${inv.amount}</span>
+              <span style="font-size:11px;color:var(--text-light);font-weight:400;">${inv.size_mb} MB</span>
+              ${inv.paired && !pending ? '<span class="tag ok">已配对</span>' : ''}
+              ${pending ? `<button class="icon-btn" style="margin-left:auto;color:var(--danger);" onclick="unpairSeq(event, ${inv.seq})">取消</button>` : ''}
+            </div>
+            <div class="inv-card-item" title="${escapeHtml(inv.item)}">${escapeHtml(inv.item)}</div>
+            ${pending && pending.reason ? `<div class="inv-card-reason">匹配依据：${escapeHtml(pending.reason)}</div>` : ''}
+          </div>
+          <div class="inv-slot">${thumb ? `<img src="${thumb}">` : '拖入实物'}</div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function selectInvoice(seq) {
+    state.selectedInvSeq = seq;
+    renderPairInvoices();
+  }
+
+  function unpairSeq(e, seq) {
+    e.stopPropagation();
+    delete state.pendingPairs[seq];
+    renderPairInvoices();
+    renderPairPhotos();
+    updatePairFooter();
+  }
+
+  async function pickPairPhotos() {
+    const files = await window.pywebview.api.pick_photos();
+    if (files && files.length > 0) await addPairPhotos(files);
+  }
+
+  async function addPairPhotos(paths) {
+    document.getElementById('pairLoadingText').textContent = '正在加载实物照片缩略图...';
+    document.getElementById('pairLoadingBar').classList.add('active');
+    try {
+      const loaded = await window.pywebview.api.load_photo_thumbnails(paths);
+      const existing = new Set(state.pairPhotos.map(p => p.path));
+      (loaded || []).forEach(p => { if (!existing.has(p.path)) state.pairPhotos.push(p); });
+      renderPairPhotos();
+      updatePairFooter();
+    } finally {
+      document.getElementById('pairLoadingBar').classList.remove('active');
+    }
+  }
+
+  function clearPairPhotos() {
+    state.pairPhotos = [];
+    state.pendingPairs = {};
+    renderPairInvoices();
+    renderPairPhotos();
+    updatePairFooter();
+  }
+
+  function findAssignedSeqForPhoto(photoPath) {
+    for (const [seq, rec] of Object.entries(state.pendingPairs)) {
+      if (rec.photoPath === photoPath) return parseInt(seq, 10);
+    }
+    return null;
+  }
+
+  function renderPairPhotos() {
+    document.getElementById('pairPhotoCount').textContent = `实物照片：${state.pairPhotos.length} 张`;
+    const body = document.getElementById('pairPhotoBody');
+    if (state.pairPhotos.length === 0) {
+      body.innerHTML = `<div class="empty-hint" onclick="pickPairPhotos()"><div>把手机拍的实物照片直接拖到这里</div><div style="font-size:11.5px;">或点击选择照片，拖到左侧对应发票上即可配对</div></div>`;
+      return;
+    }
+    body.innerHTML = `<div class="photo-grid">${state.pairPhotos.map((p, idx) => {
+      const assignedSeq = findAssignedSeqForPhoto(p.path);
+      return `
+        <div class="photo-card ${assignedSeq !== null ? 'assigned' : ''}"
+             draggable="true"
+             ondragstart="onPhotoDragStart(event, ${idx})"
+             onclick="clickPhotoToPair(${idx})"
+             title="${escapeHtml(p.name)}（点击配给当前选中发票，或拖拽到左侧发票上）">
+          <img src="${p.thumb}">
+          <span class="photo-badge ${assignedSeq !== null ? 'paired' : ''}">${assignedSeq !== null ? '#' + assignedSeq : p.size_mb + ' MB'}</span>
+          <div class="photo-meta">${escapeHtml(p.name)}</div>
+        </div>
+      `;
+    }).join('')}</div>`;
+  }
+
+  let draggingPhotoIndex = null;
+  function onPhotoDragStart(e, idx) {
+    draggingPhotoIndex = idx;
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', String(idx));
+  }
+  function onInvDragOver(e, seq) {
+    if (draggingPhotoIndex === null) return;
+    e.preventDefault();
+    e.currentTarget.classList.add('drag-target');
+  }
+  function onInvDragLeave(e) { e.currentTarget.classList.remove('drag-target'); }
+  function onInvDrop(e, seq) {
+    e.preventDefault();
+    e.currentTarget.classList.remove('drag-target');
+    if (draggingPhotoIndex !== null) {
+      assignPhotoToSeq(seq, draggingPhotoIndex, '手动拖拽');
+      draggingPhotoIndex = null;
+    }
+  }
+
+  function clickPhotoToPair(idx) {
+    if (state.selectedInvSeq === null) {
+      const next = state.pairInvoices.find(x => !x.paired && !state.pendingPairs[x.seq]);
+      if (!next) { alert('左侧已没有待配对的发票。'); return; }
+      state.selectedInvSeq = next.seq;
+    }
+    assignPhotoToSeq(state.selectedInvSeq, idx, '手动点击');
+    // 自动跳到下一张未配对发票，连续点选超快
+    const next = state.pairInvoices.find(x => !x.paired && !state.pendingPairs[x.seq]);
+    state.selectedInvSeq = next ? next.seq : null;
+    renderPairInvoices();
+  }
+
+  function assignPhotoToSeq(seq, photoIdx, reason) {
+    const pho = state.pairPhotos[photoIdx];
+    if (!pho) return;
+    // 确保一张照片不同时绑定两张发票
+    for (const [k, v] of Object.entries(state.pendingPairs)) {
+      if (v.photoPath === pho.path) delete state.pendingPairs[k];
+    }
+    state.pendingPairs[seq] = { photoPath: pho.path, thumb: pho.thumb, name: pho.name, reason };
+    renderPairInvoices();
+    renderPairPhotos();
+    updatePairFooter();
+  }
+
+  function updatePairFooter() {
+    const count = Object.keys(state.pendingPairs).length;
+    const maxMb = parseFloat(document.getElementById('maxMbSelect').value || '0');
+    const limTxt = maxMb > 0 ? `，保存时自动压缩至 ≤ ${maxMb} MB` : '';
+    document.getElementById('pairProgress').textContent = count > 0
+      ? `已预配对 ${count} 组实物照${limTxt}`
+      : '点击或拖拽右侧实物照到左侧发票即可配对';
+    document.getElementById('btnApplyPairs').disabled = count === 0;
+  }
+
+  async function applyAllPairings() {
+    const entries = Object.entries(state.pendingPairs);
+    if (entries.length === 0) return;
+    const pairs = entries.map(([seq, rec]) => {
+      const inv = state.pairInvoices.find(x => x.seq === parseInt(seq, 10));
+      return { invoice_path: inv ? inv.invoice_path : '', photo_path: rec.photoPath };
+    }).filter(x => x.invoice_path);
+
+    const maxMb = parseFloat(document.getElementById('maxMbSelect').value || '0');
+    const moveSrc = document.getElementById('chkMovePhotos').checked;
+    document.getElementById('pairLoadingText').textContent = '正在按规范重命名并压缩保存实物照...';
+    document.getElementById('pairLoadingBar').classList.add('active');
+    try {
+      const res = await window.pywebview.api.apply_pairings(pairs, maxMb, moveSrc);
+      const errTxt = (res.errors && res.errors.length) ? `\n失败：${res.errors.join('; ')}` : '';
+      alert(`已成功保存 ${res.applied} 张配对实物照！${errTxt}`);
+      // 从右侧池移除已保存的照片
+      const usedPaths = new Set(pairs.map(x => x.photo_path));
+      state.pairPhotos = state.pairPhotos.filter(p => !usedPaths.has(p.path));
+      await loadPairFolder();
+    } finally {
+      document.getElementById('pairLoadingBar').classList.remove('active');
+    }
+  }
+
+  async function runAiAutoPair() {
+    const unpairedInvs = state.pairInvoices.filter(x => !x.paired);
+    if (unpairedInvs.length === 0) { alert('当前目录没有待配对的发票。'); return; }
+    if (state.pairPhotos.length === 0) { alert('请先把实物照片拖入右侧区域。'); return; }
+    document.getElementById('pairLoadingText').textContent = '正在调用 AI 视觉模型自动识别并匹配实物照，请稍候...';
+    document.getElementById('pairLoadingBar').classList.add('active');
+    try {
+      const res = await window.pywebview.api.ai_auto_pair(unpairedInvs, state.pairPhotos);
+      if (res.error) { alert(res.error); return; }
+      let matched = 0;
+      (res.matches || []).forEach(m => {
+        const seq = parseInt(m.seq, 10);
+        const idx = parseInt(m.photo_index, 10);
+        if (!isNaN(seq) && !isNaN(idx) && state.pairPhotos[idx]) {
+          assignPhotoToSeq(seq, idx, 'AI: ' + (m.reason || '视觉匹配'));
+          matched++;
+        }
+      });
+      alert(`AI 自动预配对完成，共匹配 ${matched} 组！请核对无误后点击「一键应用命名并保存」。`);
+    } finally {
+      document.getElementById('pairLoadingBar').classList.remove('active');
+    }
+  }
+
+  function openPairFolder() {
+    const p = document.getElementById('pairFolderInput').value.trim();
+    if (p) window.pywebview.api.open_folder(p);
+  }
+
+  /* ============ AI 设置弹窗 ============ */
+  async function openAiModal() {
+    const cfg = await window.pywebview.api.get_settings();
+    document.getElementById('aiBaseUrl').value = cfg.ai_base_url || '';
+    document.getElementById('aiApiKey').value = cfg.ai_api_key || '';
+    document.getElementById('aiModel').value = cfg.ai_model || '';
+    document.getElementById('aiModal').classList.add('open');
+  }
+  function closeAiModal() { document.getElementById('aiModal').classList.remove('open'); }
+  async function saveAiModal() {
+    await window.pywebview.api.save_settings({
+      ai_base_url: document.getElementById('aiBaseUrl').value.trim(),
+      ai_api_key: document.getElementById('aiApiKey').value.trim(),
+      ai_model: document.getElementById('aiModel').value.trim(),
+    });
+    closeAiModal();
+    alert('AI 视觉接口配置已保存到本机！');
   }
 
   function escapeHtml(s) {
     return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
-  function clearList() {
-    state.items = [];
-    state.totalAdded = 0;
-    state.totalDup = 0;
-    state.totalRev = 0;
-    state.totalMoney = 0;
-    renderList();
-  }
-
-  function revealItem(idx) {
-    const it = state.items[idx];
-    if (it && it.file) window.pywebview.api.reveal_file(it.file);
-  }
-
-  function openLastDir() {
-    if (state.lastOutDir) window.pywebview.api.open_folder(state.lastOutDir);
-  }
-
-  function openOutputRoot() {
-    const p = state.lastOutDir || document.getElementById('outParentInput').value.trim();
-    if (p) window.pywebview.api.open_folder(p);
-  }
-
-  // 拖拽视觉反馈（真实路径由 pywebview DOM drop 事件捕获并回调 window.__onNativeDrop）
+  // 全局原生拖放分发：在“发票整理”页拖入发票，在“实物配对”页拖入实物照片！
   const stage = document.getElementById('stage');
+  const pairPhotoBody = document.getElementById('pairPhotoBody');
   ['dragenter', 'dragover'].forEach(ev => {
     window.addEventListener(ev, e => {
+      if (draggingPhotoIndex !== null) return;
       e.preventDefault();
-      stage.classList.add('drag-over');
+      if (state.activeTab === 'invoice') stage.classList.add('drag-over');
+      else pairPhotoBody.classList.add('drag-over');
     });
   });
   ['dragleave', 'drop'].forEach(ev => {
     window.addEventListener(ev, e => {
+      if (draggingPhotoIndex !== null) return;
       e.preventDefault();
       stage.classList.remove('drag-over');
+      pairPhotoBody.classList.remove('drag-over');
     });
   });
 
   window.__onNativeDrop = function(paths) {
     stage.classList.remove('drag-over');
-    if (paths && paths.length > 0) {
-      runProcess(paths);
-    }
+    pairPhotoBody.classList.remove('drag-over');
+    if (!paths || paths.length === 0) return;
+    if (state.activeTab === 'invoice') runProcess(paths);
+    else addPairPhotos(paths);
   };
 
   window.addEventListener('pywebviewready', async () => {
-    const defDir = await window.pywebview.api.get_default_out_dir();
-    if (defDir) {
-      document.getElementById('outParentInput').value = defDir;
+    const cfg = await window.pywebview.api.get_settings();
+    if (cfg.default_out_dir) document.getElementById('outParentInput').value = cfg.default_out_dir;
+    if (cfg.max_mb !== undefined) {
+      state.maxMb = cfg.max_mb;
+      document.getElementById('maxMbSelect').value = String(cfg.max_mb);
     }
     await refreshBatches();
     updatePreview();

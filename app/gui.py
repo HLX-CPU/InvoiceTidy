@@ -2,17 +2,25 @@
 # -*- coding: utf-8 -*-
 """
 票整 InvoiceTidy - 极简桌面端主程序（pywebview + invoice_kit）
-支持 Windows 原生拖放文件/文件夹，与 CLI / AI Skill 共用同一核心引擎。
+支持：
+1. 发票 PDF / 截图拖放整理（新批次从 1 开始 / 同批次跨目录沿全局最大号）
+2. 发票与实物照片体积上限智能压缩（MB）
+3. 实物照片纯离线可视化配对 + 可选 OpenAI 兼容视觉大模型 AI 一键配对
 """
 
 from __future__ import annotations
 
+import base64
+from io import BytesIO
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from typing import Any
+import urllib.error
+import urllib.request
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = ROOT_DIR / "scripts"
@@ -26,8 +34,21 @@ for extra_site in kit.load_user_config().get("extra_site_paths", []):
     if isinstance(extra_site, str) and os.path.isdir(extra_site) and extra_site not in sys.path:
         sys.path.append(extra_site)
 
+from PIL import Image, ImageOps  # noqa: E402
 import webview  # noqa: E402
 from webview.dom import DOMEventHandler  # noqa: E402
+
+
+def _make_thumb_data_url(img_path: Path, max_side: int = 360, quality: int = 75) -> str:
+    with Image.open(img_path) as raw_im:
+        im = ImageOps.exif_transpose(raw_im)
+        if im.mode != "RGB":
+            im = im.convert("RGB")
+        im.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+        buf = BytesIO()
+        im.save(buf, format="JPEG", quality=quality, optimize=True)
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        return f"data:image/jpeg;base64,{b64}"
 
 
 class InvoiceTidyApi:
@@ -37,12 +58,32 @@ class InvoiceTidyApi:
     def bind_window(self, window: webview.Window) -> None:
         self._window = window
 
+    # ---------------- 配置存取 ----------------
+
     def get_default_out_dir(self) -> str:
         return kit.get_default_out_parent()
 
     def save_default_out_dir(self, folder_path: str) -> None:
         if folder_path and os.path.isdir(folder_path):
             kit.save_user_config({"default_out_dir": folder_path})
+
+    def get_settings(self) -> dict[str, Any]:
+        cfg = kit.load_user_config()
+        return {
+            "default_out_dir": kit.get_default_out_parent(),
+            "max_mb": float(cfg.get("max_mb", 0.0) or 0.0),
+            "ai_base_url": str(cfg.get("ai_base_url", "")),
+            "ai_api_key": str(cfg.get("ai_api_key", "")),
+            "ai_model": str(cfg.get("ai_model", "")),
+        }
+
+    def save_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
+        allowed = {"default_out_dir", "max_mb", "ai_base_url", "ai_api_key", "ai_model"}
+        clean = {k: v for k, v in (patch or {}).items() if k in allowed}
+        kit.save_user_config(clean)
+        return self.get_settings()
+
+    # ---------------- 批次目录探测 ----------------
 
     def _dir_has_direct_invoices(self, d: Path) -> bool:
         for p in d.iterdir():
@@ -51,10 +92,6 @@ class InvoiceTidyApi:
         return False
 
     def _infer_global_batch_root(self, target_dir: Path) -> Path:
-        """
-        若用户直接选中了子发送目录（如 2026-11-采购验收\\第三次发票发送），
-        自动向上检测其父目录是否属于同一采购大项目（含账本或直接包含标准编号发票）。
-        """
         found_meta = kit.locate_batch_root(target_dir)
         if found_meta != target_dir:
             return found_meta
@@ -72,7 +109,6 @@ class InvoiceTidyApi:
         ignored = {"原始PDF", "核算资料", "outputs", "重复发票", "待人工核对"}
         result: list[dict[str, Any]] = []
 
-        # 1. 检测用户选中的目录本身是不是一个直接可用的目标目录
         has_direct_inv = self._dir_has_direct_invoices(selected)
         sub_dirs = [d for d in selected.iterdir() if d.is_dir() and d.name not in ignored]
         sub_dirs.sort(key=lambda d: d.stat().st_mtime, reverse=True)
@@ -90,7 +126,6 @@ class InvoiceTidyApi:
                 "is_direct_target": True,
             })
 
-        # 2. 列出其下的子目录项目（如果有）
         for d in sub_dirs[:12]:
             global_root = self._infer_global_batch_root(d)
             sc = kit.scan_existing_batch(global_root)
@@ -105,6 +140,8 @@ class InvoiceTidyApi:
             })
         return result
 
+    # ---------------- 文件与系统对话框 ----------------
+
     def pick_files(self) -> list[str]:
         if not self._window:
             return []
@@ -112,6 +149,16 @@ class InvoiceTidyApi:
             webview.FileDialog.OPEN,
             allow_multiple=True,
             file_types=("发票文件 (*.pdf;*.png;*.jpg;*.jpeg)", "所有文件 (*.*)"),
+        )
+        return list(files) if files else []
+
+    def pick_photos(self) -> list[str]:
+        if not self._window:
+            return []
+        files = self._window.create_file_dialog(
+            webview.FileDialog.OPEN,
+            allow_multiple=True,
+            file_types=("实物照片 (*.jpg;*.jpeg;*.png;*.webp;*.bmp)", "所有文件 (*.*)"),
         )
         return list(files) if files else []
 
@@ -135,6 +182,18 @@ class InvoiceTidyApi:
             return True
         return False
 
+    # ---------------- 发票整理与体积压缩 ----------------
+
+    def compress_existing_folder(self, folder_path: str, max_mb: float) -> dict[str, Any]:
+        p = Path(folder_path).resolve()
+        if not p.is_dir():
+            return {"error": f"目录不存在：{p}"}
+        if not max_mb or float(max_mb) <= 0:
+            return {"error": "请先设置大于 0 的体积上限（MB）。"}
+        res = kit.compress_folder_images(p, max_mb=float(max_mb))
+        res["folder"] = str(p)
+        return res
+
     def process_paths(self, paths: list[str], opts: dict[str, Any]) -> dict[str, Any]:
         files = kit.collect_input_files(paths)
         if not files:
@@ -142,6 +201,7 @@ class InvoiceTidyApi:
 
         mode = opts.get("mode", "new")
         dpi = int(opts.get("dpi", kit.DEFAULT_DPI))
+        max_mb = float(opts.get("max_mb", 0.0) or 0.0)
         archive_pdf = bool(opts.get("archive_pdf", False))
         write_csv = bool(opts.get("write_csv", False))
         append_total = bool(opts.get("append_total_to_dir", True))
@@ -171,6 +231,7 @@ class InvoiceTidyApi:
                     dpi=dpi,
                     archive_pdf=archive_pdf,
                     write_csv=write_csv,
+                    max_mb=max_mb,
                 )
                 if append_total and res["added_count"] > 0:
                     amt_tag = kit.fmt_dir_amount(kit.Decimal(res["added_total"]))
@@ -202,7 +263,6 @@ class InvoiceTidyApi:
                 custom = (opts.get("custom_sub_dir") or "").strip()
                 out_dir = (selected_target / custom) if custom else selected_target
             else:
-                # 直接放入用户选中的目录（例如直接放进 第三次发票发送）
                 out_dir = selected_target
 
             res = kit.process_files_into_batch(
@@ -214,6 +274,7 @@ class InvoiceTidyApi:
                 dpi=dpi,
                 archive_pdf=archive_pdf,
                 write_csv=write_csv,
+                max_mb=max_mb,
             )
             res["previous_max_seq"] = scan["global_max_seq"]
 
@@ -236,6 +297,183 @@ class InvoiceTidyApi:
         except Exception as e:
             return {"error": str(e)}
 
+    # ---------------- 实物照片配对（离线可视化 + AI 一键自动配对） ----------------
+
+    def scan_pairing_folder(self, folder_path: str) -> dict[str, Any]:
+        folder = Path(folder_path).resolve()
+        if not folder.is_dir():
+            return {"error": f"目录不存在：{folder}", "invoices": []}
+
+        global_root = self._infer_global_batch_root(folder)
+        scan = kit.scan_existing_batch(global_root)
+        meta_by_seq: dict[int, dict[str, Any]] = {}
+        for rec in scan["meta"].get("invoices", {}).values():
+            if isinstance(rec, dict) and "seq" in rec:
+                meta_by_seq[int(rec["seq"])] = rec
+
+        # 找出所有已有实物照的序号集合
+        paired_seqs: dict[int, Path] = {}
+        invoice_files: list[tuple[int, str, Path]] = []
+        for p in folder.iterdir():
+            if not p.is_file() or p.suffix.lower() not in kit.IMAGE_EXTS:
+                continue
+            m = kit.STD_NAME_RE.match(p.stem)
+            if not m:
+                continue
+            seq = int(m.group("seq"))
+            amt = m.group("amount")
+            tag = m.group("tag") or ""
+            if tag == "实物":
+                paired_seqs[seq] = p
+            elif tag in ("", "发票", "01"):
+                invoice_files.append((seq, amt, p))
+
+        invoice_files.sort(key=lambda x: x[0])
+        items = []
+        for seq, amt, inv_path in invoice_files:
+            mrec = meta_by_seq.get(seq, {})
+            item_desc = str(mrec.get("item") or "").strip()
+            seller = str(mrec.get("seller") or "").strip()
+            # 若账本里还没有物品摘要（如历史旧发票），用轻量 OCR 补抽一次（仅对未配对的）
+            if not item_desc and seq not in paired_seqs:
+                try:
+                    parsed = kit.try_ocr_image_invoice(inv_path)
+                    item_desc = parsed.item_summary or ""
+                    seller = seller or parsed.seller or ""
+                except Exception:
+                    pass
+            paired_path = paired_seqs.get(seq)
+            items.append({
+                "seq": seq,
+                "amount": amt,
+                "invoice_name": inv_path.name,
+                "invoice_path": str(inv_path),
+                "size_mb": round(inv_path.stat().st_size / (1024 * 1024), 2),
+                "item": item_desc or seller or "点击查看发票",
+                "seller": seller,
+                "paired": paired_path is not None,
+                "paired_name": paired_path.name if paired_path else "",
+                "paired_thumb": _make_thumb_data_url(paired_path, max_side=240, quality=70) if paired_path else "",
+            })
+
+        return {"folder": str(folder), "invoices": items}
+
+    def load_photo_thumbnails(self, paths: list[str]) -> list[dict[str, Any]]:
+        collected: list[Path] = []
+        seen: set[Path] = set()
+        for raw in paths:
+            p = Path(raw).resolve()
+            if p.is_file() and p.suffix.lower() in kit.IMAGE_EXTS and p not in seen:
+                seen.add(p)
+                collected.append(p)
+            elif p.is_dir():
+                for c in sorted(p.iterdir()):
+                    if c.is_file() and c.suffix.lower() in kit.IMAGE_EXTS and c not in seen:
+                        seen.add(c)
+                        collected.append(c)
+        out = []
+        for p in collected:
+            try:
+                thumb = _make_thumb_data_url(p, max_side=320, quality=72)
+                out.append({
+                    "path": str(p),
+                    "name": p.name,
+                    "size_mb": round(p.stat().st_size / (1024 * 1024), 2),
+                    "thumb": thumb,
+                })
+            except Exception:
+                continue
+        return out
+
+    def apply_pairings(self, pairs: list[dict[str, str]], max_mb: float = 0.0, move_source: bool = False) -> dict[str, Any]:
+        done = []
+        errors = []
+        for pair in pairs or []:
+            inv_p = pair.get("invoice_path", "")
+            pho_p = pair.get("photo_path", "")
+            if not inv_p or not pho_p:
+                continue
+            try:
+                target = kit.pair_physical_photo(
+                    invoice_path=Path(inv_p),
+                    photo_path=Path(pho_p),
+                    max_mb=float(max_mb or 0.0),
+                    move_source=bool(move_source),
+                )
+                done.append({
+                    "target": str(target),
+                    "name": target.name,
+                    "size_mb": round(target.stat().st_size / (1024 * 1024), 2),
+                })
+            except Exception as e:
+                errors.append(f"{Path(pho_p).name}: {e}")
+        return {"applied": len(done), "done": done, "errors": errors}
+
+    def ai_auto_pair(self, invoices: list[dict[str, Any]], photos: list[dict[str, Any]]) -> dict[str, Any]:
+        """调用任意 OpenAI 兼容视觉接口（Qwen-VL / Gemini / GPT / Ollama）进行实物与发票自动匹配。"""
+        cfg = kit.load_user_config()
+        base_url = str(cfg.get("ai_base_url", "")).strip().rstrip("/")
+        api_key = str(cfg.get("ai_api_key", "")).strip()
+        model = str(cfg.get("ai_model", "")).strip()
+        if not base_url or not model:
+            return {"error": "请先点击右上角「AI 设置」填写视觉模型 Base URL 与模型名称（如 Qwen-VL / Gemini / GPT / Ollama）。"}
+        if not invoices or not photos:
+            return {"error": "请确保左侧有待配对发票，且右侧已拖入实物照片。"}
+
+        inv_lines = [
+            f"- 发票ID={inv['seq']} | 文件={inv['invoice_name']} | 金额=¥{inv['amount']} | 物品={inv.get('item', '')} | 商家={inv.get('seller', '')}"
+            for inv in invoices
+        ]
+        prompt = (
+            "你是科研物资报销助手。请根据下面列出的待配对发票物品信息，与我随后发给你的多张带编号的实物照片进行一一匹配。\n"
+            "待配对发票列表：\n" + "\n".join(inv_lines) + "\n\n"
+            "请严格只返回一个 JSON 数组（不要加任何多余解释或 Markdown 代码块以外的文字），格式如下：\n"
+            '[{"seq": 30, "photo_index": 0, "reason": "简短中文匹配依据（12字以内）"}]\n'
+            "规则：每张实物照片最多匹配一张发票；无法确定的宁可不匹配也不要乱配。"
+        )
+
+        content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+        for idx, pho in enumerate(photos):
+            p = Path(pho["path"])
+            if not p.is_file():
+                continue
+            thumb_url = _make_thumb_data_url(p, max_side=512, quality=70)
+            content.append({"type": "text", "text": f"实物照片 photo_index={idx}（原文件名：{p.name}）："})
+            content.append({"type": "image_url", "image_url": {"url": thumb_url}})
+
+        endpoint = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
+        payload = json.dumps({
+            "model": model,
+            "temperature": 0.1,
+            "messages": [{"role": "user", "content": content}],
+        }, ensure_ascii=False).encode("utf-8")
+
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        req = urllib.request.Request(endpoint, data=payload, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                raw = json.loads(resp.read().decode("utf-8", errors="replace"))
+        except urllib.error.HTTPError as he:
+            detail = he.read().decode("utf-8", errors="replace")[:260]
+            return {"error": f"AI 接口返回 HTTP {he.code}: {detail}"}
+        except Exception as e:
+            return {"error": f"请求 AI 接口失败: {e}"}
+
+        try:
+            text = raw["choices"][0]["message"]["content"]
+            if isinstance(text, list):
+                text = "".join(part.get("text", "") for part in text if isinstance(part, dict))
+            m = re.search(r"\[[\s\S]*\]", text)
+            if not m:
+                return {"error": f"AI 返回格式无法解析为 JSON 数组：{text[:200]}"}
+            matches = json.loads(m.group(0))
+            return {"matches": matches}
+        except Exception as e:
+            return {"error": f"解析 AI 匹配结果失败: {e}"}
+
 
 def bind_native_drop(window: webview.Window) -> None:
     def on_drop(e: dict[str, Any]) -> None:
@@ -255,9 +493,9 @@ def main() -> None:
         title="票整 InvoiceTidy",
         url=ui_path.as_uri(),
         js_api=api,
-        width=820,
-        height=640,
-        min_size=(700, 520),
+        width=880,
+        height=680,
+        min_size=(760, 560),
         background_color="#FFFFFF",
     )
     api.bind_window(window)
