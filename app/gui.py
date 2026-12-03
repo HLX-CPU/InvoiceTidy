@@ -412,6 +412,68 @@ class InvoiceTidyApi:
                 errors.append(f"{Path(pho_p).name}: {e}")
         return {"applied": len(done), "done": done, "errors": errors}
 
+    @staticmethod
+    def _chat_endpoints(base_url: str) -> list[str]:
+        base = (base_url or "").strip().rstrip("/")
+        if not base:
+            return []
+        if base.endswith("/chat/completions"):
+            return [base]
+        # 若用户只填了根域名（如 https://modcon.top），优先尝试 /v1/chat/completions，避免命中前端 HTML
+        from urllib.parse import urlparse
+        path = (urlparse(base).path or "").rstrip("/")
+        if not path:
+            return [f"{base}/v1/chat/completions", f"{base}/chat/completions"]
+        return [f"{base}/chat/completions", f"{base}/v1/chat/completions"]
+
+    def _post_chat_completions(
+        self,
+        base_url: str,
+        api_key: str,
+        payload_dict: dict[str, Any],
+        timeout: int = 30,
+    ) -> tuple[dict[str, Any] | None, str]:
+        endpoints = self._chat_endpoints(base_url)
+        if not endpoints:
+            return None, "请先填写 API Base URL。"
+
+        payload = json.dumps(payload_dict, ensure_ascii=False).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "InvoiceTidy/1.0",
+        }
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        last_err = ""
+        for ep in endpoints:
+            req = urllib.request.Request(ep, data=payload, headers=headers, method="POST")
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    body_text = resp.read().decode("utf-8", errors="replace")
+                stripped = body_text.lstrip()
+                if stripped.startswith("<"):
+                    last_err = f"{ep} 返回了网页 HTML 而非 JSON 接口响应"
+                    continue
+                raw = json.loads(body_text)
+                if isinstance(raw, dict) and "choices" in raw:
+                    return raw, ""
+                if isinstance(raw, dict) and "error" in raw:
+                    err_obj = raw["error"]
+                    msg = err_obj.get("message", str(err_obj)) if isinstance(err_obj, dict) else str(err_obj)
+                    last_err = f"接口返回错误：{msg[:240]}"
+                    continue
+                last_err = f"{ep} 返回缺少 choices 字段：{body_text[:180]}"
+            except urllib.error.HTTPError as he:
+                detail = he.read().decode("utf-8", errors="replace")[:240]
+                last_err = f"HTTP {he.code}: {detail}"
+                if he.code in (401, 403):
+                    break
+            except Exception as e:
+                last_err = str(e)
+        return None, last_err or "接口请求失败"
+
     def fetch_ai_models(self, base_url: str, api_key: str) -> dict[str, Any]:
         """测试接口连通性并拉取可用模型列表，自动将视觉/多模态模型排在前面。"""
         base = (base_url or "").strip().rstrip("/")
@@ -423,13 +485,14 @@ class InvoiceTidyApi:
         if base.endswith("/chat/completions"):
             base = base[: -len("/chat/completions")]
 
-        headers = {"Accept": "application/json"}
+        headers = {"Accept": "application/json", "User-Agent": "InvoiceTidy/1.0"}
         if key:
             headers["Authorization"] = f"Bearer {key}"
 
-        urls_to_try = [f"{base}/models"]
+        urls_to_try = []
         if not base.endswith("/v1"):
             urls_to_try.append(f"{base}/v1/models")
+        urls_to_try.append(f"{base}/models")
         # 兼容本地 Ollama
         if "11434" in base:
             root_ollama = base[:-3] if base.endswith("/v1") else base
@@ -441,7 +504,11 @@ class InvoiceTidyApi:
             req = urllib.request.Request(url, headers=headers, method="GET")
             try:
                 with urllib.request.urlopen(req, timeout=20) as resp:
-                    data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                    text = resp.read().decode("utf-8", errors="replace")
+                if text.lstrip().startswith("<"):
+                    last_err = f"{url} 返回了网页 HTML"
+                    continue
+                data = json.loads(text)
                 if isinstance(data, dict) and isinstance(data.get("data"), list):
                     raw_models = [str(m.get("id")) for m in data["data"] if isinstance(m, dict) and m.get("id")]
                 elif isinstance(data, dict) and isinstance(data.get("models"), list):
@@ -462,8 +529,9 @@ class InvoiceTidyApi:
             return {"error": f"拉取模型列表失败：{last_err or '接口未返回模型数据'}"}
 
         vision_kw = (
-            "vl", "vision", "4o", "gemini", "claude-3", "claude-4",
-            "glm-4v", "glm-4.5v", "glm-4.6v", "qvq", "omni",
+            "vl", "vision", "4o", "gpt-4.1", "gpt-4.5", "gpt-5", "gpt-6",
+            "o3", "o4", "gemini", "claude-3", "claude-4", "sonnet", "opus",
+            "glm-4v", "glm-4.5v", "glm-4.6v", "qvq", "omni", "doubao",
             "llava", "pixtral", "minicpm-v", "internvl", "qwen2.5-vl", "qwen3-vl",
         )
         seen = set()
@@ -503,10 +571,9 @@ class InvoiceTidyApi:
         b64 = base64.b64encode(buf.getvalue()).decode("ascii")
         data_url = f"data:image/png;base64,{b64}"
 
-        endpoint = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
-        payload = json.dumps({
+        payload_dict = {
             "model": mod,
-            "max_tokens": 20,
+            "max_tokens": 256,
             "temperature": 0,
             "messages": [{
                 "role": "user",
@@ -515,27 +582,21 @@ class InvoiceTidyApi:
                     {"type": "image_url", "image_url": {"url": data_url}},
                 ],
             }],
-        }, ensure_ascii=False).encode("utf-8")
-
-        headers = {"Content-Type": "application/json"}
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
+        }
 
         t0 = time.perf_counter()
-        req = urllib.request.Request(endpoint, data=payload, headers=headers, method="POST")
+        raw, err = self._post_chat_completions(base, key, payload_dict, timeout=35)
+        if err or not raw:
+            return {"error": f"视觉测试失败：{err}"}
+        ms = int((time.perf_counter() - t0) * 1000)
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                raw = json.loads(resp.read().decode("utf-8", errors="replace"))
-            ms = int((time.perf_counter() - t0) * 1000)
             reply = raw["choices"][0]["message"]["content"]
             if isinstance(reply, list):
                 reply = "".join(p.get("text", "") for p in reply if isinstance(p, dict))
-            return {"ok": True, "latency_ms": ms, "reply": str(reply).strip()[:60]}
-        except urllib.error.HTTPError as he:
-            detail = he.read().decode("utf-8", errors="replace")[:240]
-            return {"error": f"视觉测试失败 (HTTP {he.code})：该模型可能不支持识图或 Key 无效。\n{detail}"}
+            reply_str = str(reply or "").strip()[:60]
+            return {"ok": True, "latency_ms": ms, "reply": reply_str or "(空回复)"}
         except Exception as e:
-            return {"error": f"视觉测试请求异常：{e}"}
+            return {"error": f"视觉测试返回解析异常：{e}"}
 
     def ai_auto_pair(self, invoices: list[dict[str, Any]], photos: list[dict[str, Any]]) -> dict[str, Any]:
         """调用任意 OpenAI 兼容视觉接口（Qwen-VL / Gemini / GPT / Ollama）进行实物与发票自动匹配。"""
@@ -561,6 +622,15 @@ class InvoiceTidyApi:
         )
 
         content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+        # 若有发票未能 OCR 提取出物品名，附带该发票的清晰缩略图让视觉模型直接看懂发票内容
+        for inv in invoices:
+            item_txt = str(inv.get("item") or "").strip()
+            inv_path = Path(str(inv.get("invoice_path") or ""))
+            if (not item_txt or item_txt == "点击查看发票") and inv_path.is_file():
+                inv_thumb = _make_thumb_data_url(inv_path, max_side=720, quality=75)
+                content.append({"type": "text", "text": f"补充发票原图（发票ID={inv['seq']}，金额=¥{inv['amount']}）："})
+                content.append({"type": "image_url", "image_url": {"url": inv_thumb}})
+
         for idx, pho in enumerate(photos):
             p = Path(pho["path"])
             if not p.is_file():
@@ -569,34 +639,23 @@ class InvoiceTidyApi:
             content.append({"type": "text", "text": f"实物照片 photo_index={idx}（原文件名：{p.name}）："})
             content.append({"type": "image_url", "image_url": {"url": thumb_url}})
 
-        endpoint = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
-        payload = json.dumps({
+        payload_dict = {
             "model": model,
             "temperature": 0.1,
             "messages": [{"role": "user", "content": content}],
-        }, ensure_ascii=False).encode("utf-8")
+        }
 
-        headers = {"Content-Type": "application/json"}
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
-
-        req = urllib.request.Request(endpoint, data=payload, headers=headers, method="POST")
-        try:
-            with urllib.request.urlopen(req, timeout=90) as resp:
-                raw = json.loads(resp.read().decode("utf-8", errors="replace"))
-        except urllib.error.HTTPError as he:
-            detail = he.read().decode("utf-8", errors="replace")[:260]
-            return {"error": f"AI 接口返回 HTTP {he.code}: {detail}"}
-        except Exception as e:
-            return {"error": f"请求 AI 接口失败: {e}"}
+        raw, err = self._post_chat_completions(base_url, api_key, payload_dict, timeout=120)
+        if err or not raw:
+            return {"error": f"AI 接口调用失败：{err}"}
 
         try:
             text = raw["choices"][0]["message"]["content"]
             if isinstance(text, list):
                 text = "".join(part.get("text", "") for part in text if isinstance(part, dict))
-            m = re.search(r"\[[\s\S]*\]", text)
+            m = re.search(r"\[[\s\S]*\]", text or "")
             if not m:
-                return {"error": f"AI 返回格式无法解析为 JSON 数组：{text[:200]}"}
+                return {"error": f"AI 返回格式无法解析为 JSON 数组：{(text or '')[:200]}"}
             matches = json.loads(m.group(0))
             return {"matches": matches}
         except Exception as e:
