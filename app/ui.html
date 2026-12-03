@@ -573,21 +573,42 @@
 
 <!-- AI 视觉模型配置弹窗 -->
 <div class="modal-mask" id="aiModal">
-  <div class="modal">
+  <div class="modal" style="width:480px;">
     <h3>AI 视觉自动配对设置</h3>
-    <p>兼容任意 OpenAI 格式视觉接口（如通义千问 Qwen-VL、Gemini、GPT-4o、本地 Ollama）。配置仅保存在本机 <code>~/.invoicetidy/config.json</code>。</p>
+    <p>兼容任意 OpenAI 格式视觉接口。先填地址与 Key，点击「获取模型列表」即可直接下拉选择并测试识图能力（配置仅存本机）。</p>
+
+    <div class="field">
+      <label>快捷填入常用服务商地址</label>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="small-btn" onclick="applyPreset('https://dashscope.aliyuncs.com/compatible-mode/v1')">通义千问</button>
+        <button class="small-btn" onclick="applyPreset('https://open.bigmodel.cn/api/paas/v4')">智谱 GLM</button>
+        <button class="small-btn" onclick="applyPreset('https://generativelanguage.googleapis.com/v1beta/openai')">Gemini</button>
+        <button class="small-btn" onclick="applyPreset('https://api.openai.com/v1')">OpenAI</button>
+        <button class="small-btn" onclick="applyPreset('http://127.0.0.1:11434/v1')">本地 Ollama</button>
+      </div>
+    </div>
+
     <div class="field">
       <label>API Base URL</label>
       <input class="text-input" id="aiBaseUrl" placeholder="例如：https://dashscope.aliyuncs.com/compatible-mode/v1">
     </div>
     <div class="field">
       <label>API Key（本地 Ollama 可留空）</label>
-      <input class="text-input" id="aiApiKey" type="password" placeholder="sk-...">
+      <div style="display:flex;gap:8px;">
+        <input class="text-input grow" id="aiApiKey" type="password" placeholder="sk-...">
+        <button class="small-btn primary" id="btnFetchModels" onclick="fetchModelsFromApi()">获取模型列表</button>
+      </div>
     </div>
     <div class="field">
-      <label>视觉模型名称</label>
-      <input class="text-input" id="aiModel" placeholder="例如：qwen-vl-max / gemini-2.5-flash / gpt-4o-mini">
+      <label>选择视觉模型（★ 标记为推荐多模态模型）</label>
+      <div style="display:flex;gap:8px;">
+        <select class="select-input grow" id="aiModelSelect">
+          <option value="">请先点击上方「获取模型列表」...</option>
+        </select>
+        <button class="small-btn" id="btnTestVision" onclick="testSelectedVisionModel()">测试识图</button>
+      </div>
     </div>
+    <div id="aiTestStatus" style="font-size:12px;color:var(--text-muted);min-height:18px;"></div>
     <div class="modal-actions">
       <button class="small-btn" onclick="closeAiModal()">取消</button>
       <button class="small-btn primary" onclick="saveAiModal()">保存配置</button>
@@ -1140,22 +1161,105 @@
   }
 
   /* ============ AI 设置弹窗 ============ */
+  function applyPreset(url) {
+    document.getElementById('aiBaseUrl').value = url;
+    setAiStatus('已填入服务商地址，请输入 API Key 后点击「获取模型列表」。', 'muted');
+  }
+
+  function setAiStatus(msg, kind) {
+    const el = document.getElementById('aiTestStatus');
+    el.textContent = msg;
+    el.style.color = kind === 'ok' ? 'var(--success)' : (kind === 'err' ? 'var(--danger)' : 'var(--text-muted)');
+  }
+
   async function openAiModal() {
     const cfg = await window.pywebview.api.get_settings();
     document.getElementById('aiBaseUrl').value = cfg.ai_base_url || '';
     document.getElementById('aiApiKey').value = cfg.ai_api_key || '';
-    document.getElementById('aiModel').value = cfg.ai_model || '';
+    const sel = document.getElementById('aiModelSelect');
+    sel.innerHTML = '';
+    if (cfg.ai_model) {
+      const opt = document.createElement('option');
+      opt.value = cfg.ai_model;
+      opt.textContent = `${cfg.ai_model}（当前已选）`;
+      sel.appendChild(opt);
+      sel.value = cfg.ai_model;
+      setAiStatus('可点击「获取模型列表」刷新全部可用模型，或点击「测试识图」验证连通性。', 'muted');
+    } else {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '请先点击上方「获取模型列表」...';
+      sel.appendChild(opt);
+      setAiStatus('', 'muted');
+    }
     document.getElementById('aiModal').classList.add('open');
   }
+
   function closeAiModal() { document.getElementById('aiModal').classList.remove('open'); }
+
+  async function fetchModelsFromApi() {
+    const baseUrl = document.getElementById('aiBaseUrl').value.trim();
+    const apiKey = document.getElementById('aiApiKey').value.trim();
+    const btn = document.getElementById('btnFetchModels');
+    btn.disabled = true;
+    setAiStatus('正在连接接口并拉取可用模型列表...', 'muted');
+    try {
+      const res = await window.pywebview.api.fetch_ai_models(baseUrl, apiKey);
+      if (res.error) {
+        setAiStatus(res.error, 'err');
+        return;
+      }
+      const sel = document.getElementById('aiModelSelect');
+      const prev = sel.value;
+      sel.innerHTML = '';
+      (res.models || []).forEach(m => {
+        const opt = document.createElement('option');
+        opt.value = m.id;
+        opt.textContent = m.is_vision ? `★ ${m.id}（推荐视觉）` : m.id;
+        sel.appendChild(opt);
+      });
+      if (prev && (res.models || []).some(m => m.id === prev)) {
+        sel.value = prev;
+      }
+      setAiStatus(`✓ 连接成功！共拉取 ${res.count} 个模型（其中 ${res.vision_count} 个视觉模型已置顶），请选择后点击「测试识图」。`, 'ok');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function testSelectedVisionModel() {
+    const baseUrl = document.getElementById('aiBaseUrl').value.trim();
+    const apiKey = document.getElementById('aiApiKey').value.trim();
+    const model = document.getElementById('aiModelSelect').value.trim();
+    if (!model) { setAiStatus('请先获取并选择一个模型。', 'err'); return; }
+    const btn = document.getElementById('btnTestVision');
+    btn.disabled = true;
+    setAiStatus(`正在发送测试图片验证 ${model} 的识图能力...`, 'muted');
+    try {
+      const res = await window.pywebview.api.test_ai_vision_model(baseUrl, apiKey, model);
+      if (res.error) {
+        setAiStatus(res.error, 'err');
+      } else {
+        setAiStatus(`✓ 识图测试通过！耗时 ${res.latency_ms} ms，模型回复：「${res.reply}」`, 'ok');
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   async function saveAiModal() {
+    const model = document.getElementById('aiModelSelect').value.trim();
+    if (!model) {
+      setAiStatus('请先点击「获取模型列表」并选择一个模型后再保存。', 'err');
+      return;
+    }
     await window.pywebview.api.save_settings({
       ai_base_url: document.getElementById('aiBaseUrl').value.trim(),
       ai_api_key: document.getElementById('aiApiKey').value.trim(),
-      ai_model: document.getElementById('aiModel').value.trim(),
+      ai_model: model,
     });
     closeAiModal();
-    alert('AI 视觉接口配置已保存到本机！');
+    alert(`已保存视觉模型配置：${model}`);
   }
 
   function escapeHtml(s) {

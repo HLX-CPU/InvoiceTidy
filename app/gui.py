@@ -409,6 +409,131 @@ class InvoiceTidyApi:
                 errors.append(f"{Path(pho_p).name}: {e}")
         return {"applied": len(done), "done": done, "errors": errors}
 
+    def fetch_ai_models(self, base_url: str, api_key: str) -> dict[str, Any]:
+        """测试接口连通性并拉取可用模型列表，自动将视觉/多模态模型排在前面。"""
+        base = (base_url or "").strip().rstrip("/")
+        key = (api_key or "").strip()
+        if not base:
+            return {"error": "请先填写 API Base URL。"}
+
+        # 去掉末尾可能多填的 /chat/completions
+        if base.endswith("/chat/completions"):
+            base = base[: -len("/chat/completions")]
+
+        headers = {"Accept": "application/json"}
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+
+        urls_to_try = [f"{base}/models"]
+        if not base.endswith("/v1"):
+            urls_to_try.append(f"{base}/v1/models")
+        # 兼容本地 Ollama
+        if "11434" in base:
+            root_ollama = base[:-3] if base.endswith("/v1") else base
+            urls_to_try.append(f"{root_ollama}/api/tags")
+
+        last_err = ""
+        raw_models: list[str] = []
+        for url in urls_to_try:
+            req = urllib.request.Request(url, headers=headers, method="GET")
+            try:
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                if isinstance(data, dict) and isinstance(data.get("data"), list):
+                    raw_models = [str(m.get("id")) for m in data["data"] if isinstance(m, dict) and m.get("id")]
+                elif isinstance(data, dict) and isinstance(data.get("models"), list):
+                    raw_models = [
+                        str(m.get("name") or m.get("id"))
+                        for m in data["models"]
+                        if isinstance(m, dict) and (m.get("name") or m.get("id"))
+                    ]
+                if raw_models:
+                    break
+            except urllib.error.HTTPError as he:
+                body = he.read().decode("utf-8", errors="replace")[:180]
+                last_err = f"HTTP {he.code}: {body}"
+            except Exception as e:
+                last_err = str(e)
+
+        if not raw_models:
+            return {"error": f"拉取模型列表失败：{last_err or '接口未返回模型数据'}"}
+
+        vision_kw = (
+            "vl", "vision", "4o", "gemini", "claude-3", "claude-4",
+            "glm-4v", "glm-4.5v", "glm-4.6v", "qvq", "omni",
+            "llava", "pixtral", "minicpm-v", "internvl", "qwen2.5-vl", "qwen3-vl",
+        )
+        seen = set()
+        vision_list = []
+        other_list = []
+        for mid in sorted(raw_models):
+            if mid in seen:
+                continue
+            seen.add(mid)
+            low = mid.lower()
+            if any(k in low for k in vision_kw):
+                vision_list.append({"id": mid, "is_vision": True})
+            else:
+                other_list.append({"id": mid, "is_vision": False})
+
+        return {
+            "ok": True,
+            "count": len(vision_list) + len(other_list),
+            "vision_count": len(vision_list),
+            "models": vision_list + other_list,
+        }
+
+    def test_ai_vision_model(self, base_url: str, api_key: str, model: str) -> dict[str, Any]:
+        """发送一张极小 16x16 纯红测试图，真实验证所选模型是否支持视觉识别并返回耗时。"""
+        import time
+
+        base = (base_url or "").strip().rstrip("/")
+        key = (api_key or "").strip()
+        mod = (model or "").strip()
+        if not base or not mod:
+            return {"error": "请先填写 Base URL 并选择一个模型。"}
+
+        # 生成 16x16 红色 PNG 测试图
+        im = Image.new("RGB", (16, 16), color=(220, 40, 40))
+        buf = BytesIO()
+        im.save(buf, format="PNG")
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        data_url = f"data:image/png;base64,{b64}"
+
+        endpoint = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+        payload = json.dumps({
+            "model": mod,
+            "max_tokens": 20,
+            "temperature": 0,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "这张图片是什么颜色？只回复一个词。"},
+                    {"type": "image_url", "image_url": {"url": data_url}},
+                ],
+            }],
+        }, ensure_ascii=False).encode("utf-8")
+
+        headers = {"Content-Type": "application/json"}
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+
+        t0 = time.perf_counter()
+        req = urllib.request.Request(endpoint, data=payload, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                raw = json.loads(resp.read().decode("utf-8", errors="replace"))
+            ms = int((time.perf_counter() - t0) * 1000)
+            reply = raw["choices"][0]["message"]["content"]
+            if isinstance(reply, list):
+                reply = "".join(p.get("text", "") for p in reply if isinstance(p, dict))
+            return {"ok": True, "latency_ms": ms, "reply": str(reply).strip()[:60]}
+        except urllib.error.HTTPError as he:
+            detail = he.read().decode("utf-8", errors="replace")[:240]
+            return {"error": f"视觉测试失败 (HTTP {he.code})：该模型可能不支持识图或 Key 无效。\n{detail}"}
+        except Exception as e:
+            return {"error": f"视觉测试请求异常：{e}"}
+
     def ai_auto_pair(self, invoices: list[dict[str, Any]], photos: list[dict[str, Any]]) -> dict[str, Any]:
         """调用任意 OpenAI 兼容视觉接口（Qwen-VL / Gemini / GPT / Ollama）进行实物与发票自动匹配。"""
         cfg = kit.load_user_config()
