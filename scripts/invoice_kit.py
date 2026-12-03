@@ -26,6 +26,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from typing import Any, Optional
 
 from pypdf import PdfReader
@@ -181,6 +182,198 @@ class ParsedInvoice:
     error: str = ""
 
 
+def _normalize_ocr_text(txt: str) -> str:
+    """规范化 OCR 输出：去除中文字符间空格、去除小数点周边空格、统一全角标点。"""
+    out_lines = []
+    for raw in txt.splitlines():
+        ln = raw.strip()
+        if not ln:
+            continue
+        # 全角点/冒号/括号转半角或统一
+        ln = ln.replace("．", ".").replace("：", ":").replace("（", "(").replace("）", ")")
+        # 去掉 CJK 字符之间的多余空格（Windows OCR 会在每个汉字之间插空格）
+        ln = re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "", ln)
+        # 去掉数字与小数点、数字与货币符号、数字与年月日之间的空格
+        ln = re.sub(r"(?<=\d)\s*\.\s*(?=\d)", ".", ln)
+        ln = re.sub(r"(?<=[¥￥Y])\s+(?=\d)", "", ln)
+        ln = re.sub(r"(?<=\d)\s+(?=[年月日])", "", ln)
+        ln = re.sub(r"(?<=[年月日])\s+(?=\d)", "", ln)
+        # 去掉连续数字之间的偶发空格（如 20 位发票号或税号）
+        ln = re.sub(r"(?<=\d)\s+(?=\d{2,})", "", ln)
+        out_lines.append(ln)
+    return "\n".join(out_lines)
+
+
+def _extract_fields_from_text(txt: str, is_ocr: bool = False) -> dict[str, Any]:
+    """从 PDF 文本层或 OCR 文本中提取发票核心字段，并用大小写金额交叉核验。"""
+    norm = _normalize_ocr_text(txt) if is_ocr else txt
+
+    # 1. 发票号码（优先 20 位全电发票号）
+    inv_no = ""
+    m20 = re.search(r"(?<!\d)(\d{20})(?!\d)", norm)
+    if m20:
+        inv_no = m20.group(1)
+    else:
+        m8 = re.search(r"发票号码[:：\s]*(\d{8,20})", norm)
+        if m8:
+            inv_no = m8.group(1)
+
+    # 2. 开票日期
+    date_str = ""
+    md = re.search(r"(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", norm)
+    if md:
+        date_str = f"{int(md.group(1)):04d}-{int(md.group(2)):02d}-{int(md.group(3)):02d}"
+
+    # 3. 价税合计：优先“中文大写 + 小写数字”交叉核验
+    amount_dec: Optional[Decimal] = None
+    confidence = "low"
+
+    # 收集全文候选小写金额（兼容 OCR 把 ¥ 识别成 Y）
+    low_candidates: list[Decimal] = []
+    for m_low in re.finditer(r"(?:[¥￥]|(?:\(小写\)\s*Y?)|\bY)\s*([0-9,]+\.\d{2})", norm):
+        try:
+            low_candidates.append(Decimal(m_low.group(1).replace(",", "")))
+        except InvalidOperation:
+            pass
+
+    upper_matches = list(CN_UPPER_RE.finditer(norm))
+    for um in upper_matches:
+        parsed_upper = parse_cn_upper_amount(um.group(0))
+        if parsed_upper is None:
+            continue
+        tail = norm[um.end(): um.end() + 45]
+        m_low = re.search(r"[¥￥Y]?\s*([0-9,]+\.\d{2})", tail)
+        if m_low:
+            low_dec = Decimal(m_low.group(1).replace(",", ""))
+            if low_dec == parsed_upper:
+                amount_dec = low_dec
+                confidence = "high"
+                break
+        if parsed_upper in low_candidates:
+            amount_dec = parsed_upper
+            confidence = "high"
+            break
+        if amount_dec is None:
+            amount_dec = parsed_upper
+            confidence = "high"
+
+    # 兜底：找 (小写) 紧跟金额，否则取所有候选金额最大值
+    if amount_dec is None:
+        m_small = re.search(r"\(小写\)\s*[¥￥Y]?\s*([0-9,]+\.\d{2})", norm)
+        if m_small:
+            amount_dec = Decimal(m_small.group(1).replace(",", ""))
+            confidence = "medium"
+        elif low_candidates:
+            amount_dec = max(low_candidates)
+            confidence = "medium"
+
+    # 4. 销售方名称（常见模式：排除标题和购买方行，提取公司/商行/个体户等）
+    seller = ""
+    lines = [ln.strip() for ln in norm.splitlines() if ln.strip()]
+    for ln in lines:
+        if "纳税人" in ln or "信用代码" in ln or "购买方" in ln or "电子发" in ln or "普通发票" in ln:
+            continue
+        if any(k in ln for k in ("有限公司", "商行", "个体工商户", "经营部", "科技", "五金", "贸易", "器材", "中心", "厂")):
+            cleaned = re.sub(r"^[销购]?\s*名称[:：\s]*", "", ln).strip()
+            if 2 <= len(cleaned) <= 40:
+                seller = cleaned
+                break
+
+    # 5. 项目名称摘要（提取 *分类*名称 或 分类*名称）
+    items = []
+    for m_it in re.finditer(r"(?:\*[^*\n]{1,16}\*|[\u4e00-\u9fff]{2,8}\s*\*\s*)([^\s\n*]{1,20})", norm):
+        name = m_it.group(1).strip()
+        if name and name not in items:
+            items.append(name)
+    item_summary = "、".join(items[:3])
+
+    return {
+        "invoice_no": inv_no,
+        "date": date_str,
+        "amount": fmt_amount(amount_dec) if amount_dec is not None else None,
+        "seller": seller,
+        "item_summary": item_summary,
+        "confidence": confidence if amount_dec is not None else "low",
+    }
+
+
+def _ocr_image_text(img_path: Path) -> tuple[str, str]:
+    """
+    离线 OCR 提取图片文字，返回 (text, error)。
+    优先尝试已安装的 rapidocr / rapidocr_onnxruntime；在 Windows 上自动零依赖回退至系统原生 Windows.Media.Ocr。
+    """
+    # 1. 尝试 rapidocr / rapidocr_onnxruntime
+    for mod_name in ("rapidocr_onnxruntime", "rapidocr"):
+        try:
+            mod = __import__(mod_name)
+            cls = getattr(mod, "RapidOCR", None)
+            if cls is not None:
+                engine = cls()
+                result, _ = engine(str(img_path))
+                if result:
+                    lines = [item[1] for item in result if len(item) >= 2]
+                    return "\n".join(lines), ""
+        except Exception:
+            pass
+
+    # 2. Windows 10/11 原生离线 OCR（零依赖）
+    if sys.platform == "win32":
+        ps_script = r"""
+param([string]$ImgPath)
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Media.Ocr, ContentType=WindowsRuntime]
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+})[0]
+function Await($WinRtTask, $ResultType) {
+    $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
+    $netTask = $asTask.Invoke($null, @($WinRtTask))
+    $netTask.Wait(-1) | Out-Null
+    $netTask.Result
+}
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($ImgPath)) ([Windows.Storage.StorageFile])
+$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+if ($null -eq $engine) {
+    $lang = New-Object Windows.Globalization.Language("zh-Hans-CN")
+    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)
+}
+$res = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+foreach ($line in $res.Lines) { Write-Output $line.Text }
+"""
+        try:
+            with tempfile.NamedTemporaryFile("w", suffix=".ps1", encoding="utf-8", delete=False) as tf:
+                tf.write(ps_script)
+                ps_path = tf.name
+            try:
+                proc = subprocess.run(
+                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps_path, str(img_path.resolve())],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=30,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            finally:
+                try:
+                    os.unlink(ps_path)
+                except OSError:
+                    pass
+            if proc.returncode == 0 and proc.stdout.strip():
+                return proc.stdout, ""
+            return "", f"Windows原生OCR未识别到内容: {proc.stderr.strip()[:120]}"
+        except Exception as e:
+            return "", f"Windows原生OCR异常: {e}"
+
+    return "", "未安装离线 OCR 引擎（可安装 rapidocr-onnxruntime 或在 AI 对话中视觉识别）"
+
+
 def parse_pdf_invoice(pdf_path: Path) -> ParsedInvoice:
     digest = sha256_file(pdf_path)
     try:
@@ -194,142 +387,64 @@ def parse_pdf_invoice(pdf_path: Path) -> ParsedInvoice:
             sha256=digest, confidence="low", error=f"PDF读取失败: {e}",
         )
 
-    # 1. 发票号码（优先 20 位全电发票号）
-    inv_no = ""
-    m20 = re.search(r"(?<!\d)(\d{20})(?!\d)", txt)
-    if m20:
-        inv_no = m20.group(1)
-    else:
-        m8 = re.search(r"发票号码[：:\s]*(\d{8,20})", txt)
-        if m8:
-            inv_no = m8.group(1)
+    fields = _extract_fields_from_text(txt, is_ocr=False)
+    ocr_err = ""
 
-    # 2. 开票日期
-    date_str = ""
-    md = re.search(r"(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", txt)
-    if md:
-        date_str = f"{int(md.group(1)):04d}-{int(md.group(2)):02d}-{int(md.group(3)):02d}"
-
-    # 3. 价税合计：优先“中文大写 + 小写数字”交叉核验
-    amount_dec: Optional[Decimal] = None
-    confidence = "low"
-
-    upper_matches = list(CN_UPPER_RE.finditer(txt))
-    for um in upper_matches:
-        parsed_upper = parse_cn_upper_amount(um.group(0))
-        if parsed_upper is None:
-            continue
-        # 检查紧跟其后的小写数字
-        tail = txt[um.end(): um.end() + 40]
-        m_low = re.search(r"[¥￥]?\s*([0-9,]+\.\d{2})", tail)
-        if m_low:
-            low_dec = Decimal(m_low.group(1).replace(",", ""))
-            if low_dec == parsed_upper:
-                amount_dec = low_dec
-                confidence = "high"
-                break
-        # 若大写有效但紧跟处没有小写，先暂存大写结果
-        if amount_dec is None:
-            amount_dec = parsed_upper
-            confidence = "high"
-
-    # 兜底：若没有大写命中，找所有 ¥xx.xx 取最大值（价税合计通常等于不含税+税额）
-    if amount_dec is None:
-        nums = [Decimal(x.replace(",", "")) for x in re.findall(r"[¥￥]\s*([0-9,]+\.\d{2})", txt)]
-        if nums:
-            amount_dec = max(nums)
-            confidence = "medium"
-
-    # 4. 销售方名称（常见模式：排除购买方行，提取公司/商行/个体户等）
-    seller = ""
-    lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
-    for ln in lines:
-        if "纳税人" in ln or "信用代码" in ln or "购买方" in ln:
-            continue
-        if any(k in ln for k in ("有限公司", "商行", "个体工商户", "经营部", "科技", "五金", "贸易", "电子", "器材", "中心", "厂")):
-            cleaned = re.sub(r"^名称[：:\s]*", "", ln).strip()
-            if 2 <= len(cleaned) <= 40:
-                seller = cleaned
-                break
-
-    # 5. 项目名称摘要（提取 *分类*名称）
-    items = []
-    for m_it in re.finditer(r"\*[^*\n]{1,16}\*([^\s\n]{1,20})", txt):
-        name = m_it.group(1).strip()
-        if name and name not in items:
-            items.append(name)
-    item_summary = "、".join(items[:3])
+    # 若 PDF 为无文字层扫描件（或未提取到价税合计），自动渲染首页走离线 OCR 兜底
+    if fields["amount"] is None and pages >= 1:
+        try:
+            with tempfile.TemporaryDirectory(prefix="invoicetidy_ocr_") as td:
+                pngs = render_pdf_to_pngs(pdf_path, Path(td), "page1", 1, dpi=200)
+                if pngs:
+                    ocr_txt, ocr_err = _ocr_image_text(pngs[0])
+                    if ocr_txt.strip():
+                        ocr_fields = _extract_fields_from_text(ocr_txt, is_ocr=True)
+                        for k in ("amount", "invoice_no", "date", "seller", "item_summary", "confidence"):
+                            if not fields.get(k) and ocr_fields.get(k):
+                                fields[k] = ocr_fields[k]
+        except Exception as e:
+            ocr_err = f"扫描件OCR兜底失败: {e}"
 
     return ParsedInvoice(
         source_path=str(pdf_path),
         file_type="pdf",
         pages=pages,
-        invoice_no=inv_no,
-        date=date_str,
-        amount=fmt_amount(amount_dec) if amount_dec is not None else None,
-        seller=seller,
-        item_summary=item_summary,
+        invoice_no=fields["invoice_no"],
+        date=fields["date"],
+        amount=fields["amount"],
+        seller=fields["seller"],
+        item_summary=fields["item_summary"],
         sha256=digest,
-        confidence=confidence if amount_dec is not None else "low",
-        error="" if amount_dec is not None else "未能提取价税合计",
+        confidence=fields["confidence"],
+        error="" if fields["amount"] is not None else (ocr_err or "未能提取价税合计"),
     )
 
 
 def try_ocr_image_invoice(img_path: Path) -> ParsedInvoice:
-    """尝试用本地 rapidocr_onnxruntime 解析发票截图；未安装则返回待核对。"""
+    """使用离线 OCR（rapidocr 或 Windows 原生 OCR）解析发票截图/照片。"""
     digest = sha256_file(img_path)
-    try:
-        from rapidocr_onnxruntime import RapidOCR  # type: ignore
-    except Exception:
+    ocr_txt, ocr_err = _ocr_image_text(img_path)
+    if not ocr_txt.strip():
         return ParsedInvoice(
             source_path=str(img_path), file_type="image", pages=1,
             invoice_no="", date="", amount=None, seller="", item_summary="",
             sha256=digest, confidence="low",
-            error="离线模式未安装 rapidocr-onnxruntime，已转入待人工核对（或拖入AI对话自动识别）",
+            error=ocr_err or "OCR未能识别图片文字",
         )
 
-    try:
-        ocr = RapidOCR()
-        result, _ = ocr(str(img_path))
-        txt = "\n".join(item[1] for item in (result or []))
-    except Exception as e:
-        return ParsedInvoice(
-            source_path=str(img_path), file_type="image", pages=1,
-            invoice_no="", date="", amount=None, seller="", item_summary="",
-            sha256=digest, confidence="low", error=f"OCR失败: {e}",
-        )
-
-    inv_no = ""
-    m20 = re.search(r"(?<!\d)(\d{20})(?!\d)", txt)
-    if m20:
-        inv_no = m20.group(1)
-
-    date_str = ""
-    md = re.search(r"(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", txt)
-    if md:
-        date_str = f"{int(md.group(1)):04d}-{int(md.group(2)):02d}-{int(md.group(3)):02d}"
-
-    amount_dec: Optional[Decimal] = None
-    confidence = "low"
-    for um in CN_UPPER_RE.finditer(txt):
-        parsed_upper = parse_cn_upper_amount(um.group(0))
-        if parsed_upper is not None:
-            amount_dec = parsed_upper
-            confidence = "high"
-            break
-    if amount_dec is None:
-        m_low = re.findall(r"[¥￥]\s*([0-9,]+\.\d{2})", txt)
-        if m_low:
-            amount_dec = max(Decimal(x.replace(",", "")) for x in m_low)
-            confidence = "medium"
-
+    fields = _extract_fields_from_text(ocr_txt, is_ocr=True)
     return ParsedInvoice(
-        source_path=str(img_path), file_type="image", pages=1,
-        invoice_no=inv_no, date=date_str,
-        amount=fmt_amount(amount_dec) if amount_dec is not None else None,
-        seller="", item_summary="", sha256=digest,
-        confidence=confidence if amount_dec is not None else "low",
-        error="" if amount_dec is not None else "OCR未能提取价税合计",
+        source_path=str(img_path),
+        file_type="image",
+        pages=1,
+        invoice_no=fields["invoice_no"],
+        date=fields["date"],
+        amount=fields["amount"],
+        seller=fields["seller"],
+        item_summary=fields["item_summary"],
+        sha256=digest,
+        confidence=fields["confidence"],
+        error="" if fields["amount"] is not None else "OCR未能提取价税合计",
     )
 
 
