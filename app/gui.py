@@ -419,7 +419,7 @@ class InvoiceTidyApi:
             return []
         if base.endswith("/chat/completions"):
             return [base]
-        # 若用户只填了根域名（如 https://modcon.top），优先尝试 /v1/chat/completions，避免命中前端 HTML
+        # 若用户只填了根域名（如 https://api.example.com），优先尝试 /v1/chat/completions，避免命中前端 HTML
         from urllib.parse import urlparse
         path = (urlparse(base).path or "").rstrip("/")
         if not path:
