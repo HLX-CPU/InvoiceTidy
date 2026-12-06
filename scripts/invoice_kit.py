@@ -26,8 +26,10 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from typing import Any, Optional
+import zipfile
 
 from pypdf import PdfReader
 from PIL import Image, ImageOps
@@ -64,6 +66,8 @@ def get_default_out_parent() -> str:
 DEFAULT_DPI = 250
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
 PDF_EXTS = {".pdf"}
+ARCHIVE_EXTS = {".zip", ".rar", ".7z", ".tar", ".tgz"}
+TAR_MULTI_EXTS = (".tar.gz", ".tar.bz2", ".tar.xz")
 
 # 匹配已有标准命名：<序号>-<金额>.png / <序号>-<金额>-01.png / <序号>-<金额>-实物.jpg / <序号>-<金额>-实物-2.jpg
 STD_NAME_RE = re.compile(
@@ -297,21 +301,42 @@ def _extract_fields_from_text(txt: str, is_ocr: bool = False) -> dict[str, Any]:
     }
 
 
-def _ocr_image_text(img_path: Path) -> tuple[str, str]:
-    """
-    离线 OCR 提取图片文字，返回 (text, error)。
-    优先尝试已安装的 rapidocr / rapidocr_onnxruntime；在 Windows 上自动零依赖回退至系统原生 Windows.Media.Ocr。
-    """
-    # 1. 尝试 rapidocr / rapidocr_onnxruntime
+_RAPIDOCR_CACHE: dict[str, Any] = {"tried": False, "engine": None}
+
+
+def _get_rapidocr_engine() -> Any:
+    if _RAPIDOCR_CACHE["tried"]:
+        return _RAPIDOCR_CACHE["engine"]
+    _RAPIDOCR_CACHE["tried"] = True
     for mod_name in ("rapidocr_onnxruntime", "rapidocr"):
         try:
             mod = __import__(mod_name)
             cls = getattr(mod, "RapidOCR", None)
             if cls is not None:
-                engine = cls()
-                result, _ = engine(str(img_path))
-                if result:
-                    lines = [item[1] for item in result if len(item) >= 2]
+                _RAPIDOCR_CACHE["engine"] = cls()
+                return _RAPIDOCR_CACHE["engine"]
+        except Exception:
+            continue
+    return None
+
+
+def _ocr_image_text(img_path: Path) -> tuple[str, str]:
+    """
+    离线 OCR 提取图片文字，返回 (text, error)。
+    优先尝试已安装的 rapidocr / rapidocr_onnxruntime（单例缓存提速）；
+    在 Windows 上自动零依赖回退至系统原生 Windows.Media.Ocr。
+    """
+    # 1. 尝试 rapidocr / rapidocr_onnxruntime（兼容 v1 tuple 返回与 v2/v3 RapidOCROutput.txts）
+    engine = _get_rapidocr_engine()
+    if engine is not None:
+        try:
+            out = engine(str(img_path))
+            txts = getattr(out, "txts", None)
+            if txts:
+                return "\n".join(str(t) for t in txts if t), ""
+            if isinstance(out, tuple) and out and out[0]:
+                lines = [item[1] for item in out[0] if len(item) >= 2]
+                if lines:
                     return "\n".join(lines), ""
         except Exception:
             pass
@@ -825,22 +850,179 @@ def write_batch_csv(out_dir: Path, rows: list[dict[str, Any]]) -> Path:
     return csv_path
 
 
-def collect_input_files(inputs: list[str]) -> list[Path]:
+def is_archive_file(path: Path) -> bool:
+    name_low = path.name.lower()
+    if any(name_low.endswith(ext) for ext in TAR_MULTI_EXTS):
+        return True
+    return path.suffix.lower() in ARCHIVE_EXTS
+
+
+def _decode_zip_member_name(info: zipfile.ZipInfo) -> str:
+    """兼容 Windows 中文压缩包（未置 UTF-8 标志位时按 GB18030 解码，避免文件名乱码）。"""
+    if info.flag_bits & 0x800:
+        return info.filename
+    try:
+        raw = info.filename.encode("cp437")
+    except UnicodeEncodeError:
+        return info.filename
+    for enc in ("gb18030", "utf-8", "gbk"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return info.filename
+
+
+def _safe_extract_rel_path(raw_name: str) -> Optional[Path]:
+    """清理压缩包内成员路径，防御路径穿越（Zip Slip）并跳过 macOS 垃圾文件。"""
+    norm = raw_name.replace("\\", "/").lstrip("/")
+    if not norm or norm.endswith("/"):
+        return None
+    parts = [p for p in norm.split("/") if p and p not in (".", "..")]
+    if not parts:
+        return None
+    # 过滤 macOS 打包附带的隐藏索引文件
+    if "__MACOSX" in parts or parts[-1].startswith("._"):
+        return None
+    # 去掉非法 Windows 文件名字符（保留常见中文与标点）
+    clean_parts = [re.sub(r'[<>:"|?*\x00-\x1f]', "_", p).rstrip(". ") or "_" for p in parts]
+    return Path(*clean_parts)
+
+
+def extract_archive(archive_path: Path, dest_dir: Path) -> bool:
+    """
+    安全解压常见压缩包（.zip / .tar* / .7z / .rar）到 dest_dir。
+    优先使用 Python 标准库（zipfile / tarfile），.7z/.rar 回退调用系统自带 bsdtar / 7z / unrar。
+    """
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    name_low = archive_path.name.lower()
+    ext = archive_path.suffix.lower()
+
+    # 1. ZIP（纯标准库，完美处理 Windows 中文文件名）
+    if ext == ".zip":
+        try:
+            with zipfile.ZipFile(archive_path, "r") as zf:
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    decoded = _decode_zip_member_name(info)
+                    rel = _safe_extract_rel_path(decoded)
+                    if rel is None:
+                        continue
+                    target = (dest_dir / rel).resolve()
+                    try:
+                        target.relative_to(dest_dir.resolve())
+                    except ValueError:
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(info, "r") as src_f, target.open("wb") as dst_f:
+                        shutil.copyfileobj(src_f, dst_f)
+            return True
+        except Exception:
+            pass
+
+    # 2. TAR / TGZ / TAR.GZ / TAR.BZ2 / TAR.XZ（纯标准库）
+    if ext in (".tar", ".tgz") or any(name_low.endswith(s) for s in TAR_MULTI_EXTS):
+        try:
+            with tarfile.open(archive_path, "r:*") as tf:
+                for member in tf.getmembers():
+                    if not member.isfile():
+                        continue
+                    rel = _safe_extract_rel_path(member.name)
+                    if rel is None:
+                        continue
+                    target = (dest_dir / rel).resolve()
+                    try:
+                        target.relative_to(dest_dir.resolve())
+                    except ValueError:
+                        continue
+                    src_f = tf.extractfile(member)
+                    if src_f is None:
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with src_f, target.open("wb") as dst_f:
+                        shutil.copyfileobj(src_f, dst_f)
+            return True
+        except Exception:
+            pass
+
+    # 3. .7z / .rar 或异常 zip 回退系统解压工具（Windows 10/11 自带 bsdtar 原生支持 7z/rar/zip）
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    commands: list[list[str]] = []
+    tar_exe = shutil.which("tar")
+    if tar_exe:
+        commands.append([tar_exe, "-xf", str(archive_path), "-C", str(dest_dir)])
+    for tool in ("7z", "7za"):
+        exe = shutil.which(tool)
+        if exe:
+            commands.append([exe, "x", "-y", f"-o{dest_dir}", str(archive_path)])
+            break
+    if ext == ".rar":
+        unrar = shutil.which("unrar")
+        if unrar:
+            commands.append([unrar, "x", "-o+", str(archive_path), str(dest_dir)])
+
+    for cmd in commands:
+        try:
+            proc = subprocess.run(cmd, capture_output=True, timeout=60, creationflags=creationflags)
+            if proc.returncode == 0 and any(dest_dir.rglob("*")):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def cleanup_temp_dirs(temp_dirs: list[Path]) -> None:
+    for td in temp_dirs or []:
+        try:
+            shutil.rmtree(td, ignore_errors=True)
+        except Exception:
+            pass
+
+
+def collect_input_files_with_cleanup(
+    inputs: list[str],
+    allowed_exts: Optional[set[str]] = None,
+    max_archive_depth: int = 3,
+) -> tuple[list[Path], list[Path]]:
+    """
+    递归收集输入路径中的 PDF / 图片文件，并自动解压其中的压缩包（支持多层嵌套）。
+    返回 (files, temp_dirs)，调用方应在使用完 files 后调用 cleanup_temp_dirs(temp_dirs)。
+    """
+    valid_exts = allowed_exts if allowed_exts is not None else (PDF_EXTS | IMAGE_EXTS)
     files: list[Path] = []
     seen: set[Path] = set()
+    temp_dirs: list[Path] = []
+
+    def _walk(path: Path, depth: int) -> None:
+        if not path.exists():
+            return
+        if path.is_file():
+            if path.name.startswith("._"):
+                return
+            if path.suffix.lower() in valid_exts:
+                rp = path.resolve()
+                if rp not in seen:
+                    seen.add(rp)
+                    files.append(rp)
+            elif is_archive_file(path) and depth < max_archive_depth:
+                td = Path(tempfile.mkdtemp(prefix="invoicetidy_arc_"))
+                temp_dirs.append(td)
+                if extract_archive(path, td):
+                    _walk(td, depth + 1)
+        elif path.is_dir():
+            for child in sorted(path.iterdir()):
+                if child.name == "__MACOSX":
+                    continue
+                _walk(child, depth)
+
     for raw in inputs:
-        p = Path(raw).resolve()
-        if not p.exists():
-            continue
-        if p.is_file():
-            if p.suffix.lower() in (PDF_EXTS | IMAGE_EXTS) and p not in seen:
-                seen.add(p)
-                files.append(p)
-        elif p.is_dir():
-            for child in sorted(p.rglob("*")):
-                if child.is_file() and child.suffix.lower() in (PDF_EXTS | IMAGE_EXTS) and child not in seen:
-                    seen.add(child)
-                    files.append(child)
+        _walk(Path(raw).resolve(), 0)
+    return files, temp_dirs
+
+
+def collect_input_files(inputs: list[str]) -> list[Path]:
+    files, _ = collect_input_files_with_cleanup(inputs)
     return files
 
 
@@ -883,8 +1065,36 @@ def process_files_into_batch(
         else:
             parsed_list.append(try_ocr_image_invoice(f))
 
+    # 当压缩包或文件夹同时包含同一张发票的 PDF 与照片/截图时，优先处理高清 PDF，
+    # 避免模糊照片抢先占用序号而把清晰的 PDF 拦截为重复发票。
+    pdf_inv_nos = {x.invoice_no for x in parsed_list if x.file_type == "pdf" and x.invoice_no}
+    pdf_dir_stems = {
+        (Path(x.source_path).parent, Path(x.source_path).stem.lower())
+        for x in parsed_list
+        if x.file_type == "pdf" and x.amount is not None
+    }
+
+    def _is_redundant_img_twin(x: ParsedInvoice) -> int:
+        if x.file_type == "pdf":
+            return 0
+        if x.invoice_no and x.invoice_no in pdf_inv_nos:
+            return 1
+        if (Path(x.source_path).parent, Path(x.source_path).stem.lower()) in pdf_dir_stems:
+            return 1
+        return 0
+
     if not keep_order:
-        parsed_list.sort(key=lambda x: (x.date or "9999-99-99", x.invoice_no or "z", Path(x.source_path).name))
+        parsed_list.sort(
+            key=lambda x: (
+                _is_redundant_img_twin(x),
+                x.date or "9999-99-99",
+                x.invoice_no or "z",
+                0 if x.file_type == "pdf" else 1,
+                Path(x.source_path).name,
+            )
+        )
+    else:
+        parsed_list.sort(key=_is_redundant_img_twin)
 
     cur_seq = start_seq
     added: list[dict[str, Any]] = []
@@ -895,6 +1105,7 @@ def process_files_into_batch(
 
     known_inv_nos: dict[str, Any] = meta.setdefault("invoices", {})
     known_hashes: dict[str, Any] = meta.setdefault("hashes", {})
+    added_pdf_dir_stems: dict[tuple[Path, str], dict[str, Any]] = {}
 
     for item in parsed_list:
         src = Path(item.source_path)
@@ -913,15 +1124,19 @@ def process_files_into_batch(
             })
             continue
 
-        # 2. 全局查重（优先 20 位发票号，其次文件 SHA-256）
+        # 2. 全局查重（优先 20 位发票号，其次文件 SHA-256，以及同压缩包/同目录同名 PDF 孪生图）
         dup_reason = ""
         existing_ref = None
+        twin_key = (src.parent, src.stem.lower())
         if item.invoice_no and item.invoice_no in known_inv_nos:
             dup_reason = f"发票号码 {item.invoice_no} 已存在"
             existing_ref = known_inv_nos[item.invoice_no]
         elif item.sha256 in known_hashes:
             dup_reason = "文件内容与已有发票完全相同"
             existing_ref = known_hashes[item.sha256]
+        elif item.file_type != "pdf" and twin_key in added_pdf_dir_stems and added_pdf_dir_stems[twin_key]["amount"] == item.amount:
+            dup_reason = "与同批同名 PDF 发票重复（已优先采用高清 PDF）"
+            existing_ref = added_pdf_dir_stems[twin_key]
 
         if dup_reason:
             dup_dir = out_dir / "重复发票"
@@ -956,7 +1171,8 @@ def process_files_into_batch(
             dst = out_dir / f"{base_stem}.png"
             if dst.exists():
                 raise FileExistsError(f"目标文件已存在: {dst}")
-            with Image.open(src) as im:
+            with Image.open(src) as raw_im:
+                im = ImageOps.exif_transpose(raw_im)
                 im.save(dst, format="PNG")
             if max_mb and max_mb > 0:
                 compress_image_to_limit(dst, max_mb=max_mb)
@@ -979,6 +1195,12 @@ def process_files_into_batch(
         added.append(record)
         added_total += Decimal(item.amount)
 
+        if item.file_type == "pdf":
+            added_pdf_dir_stems[(src.parent, src.stem.lower())] = {
+                "seq": seq,
+                "amount": item.amount,
+                "file": rel_first,
+            }
         if item.invoice_no:
             known_inv_nos[item.invoice_no] = {
                 "seq": seq,
@@ -1022,110 +1244,118 @@ def process_files_into_batch(
 
 
 def cmd_new_batch(args: argparse.Namespace) -> int:
-    files = collect_input_files(args.inputs)
+    files, temp_dirs = collect_input_files_with_cleanup(args.inputs)
     if not files:
-        print("错误：未找到可处理的 PDF 或图片文件。", file=sys.stderr)
+        cleanup_temp_dirs(temp_dirs)
+        print("错误：未找到可处理的 PDF、图片或压缩包内发票文件。", file=sys.stderr)
         return 1
 
-    out_parent = Path(args.out_parent).resolve()
-    out_parent.mkdir(parents=True, exist_ok=True)
-    raw_name = (args.name or datetime.now().strftime("%Y-%m-%d_发票整理")).strip()
-    batch_root = out_parent / raw_name
-    if batch_root.exists() and any(batch_root.iterdir()):
-        # 若同名目录非空，自动加时间戳避免误覆盖
-        batch_root = out_parent / f"{raw_name}_{datetime.now().strftime('%H%M%S')}"
-    batch_root.mkdir(parents=True, exist_ok=True)
+    try:
+        out_parent = Path(args.out_parent).resolve()
+        out_parent.mkdir(parents=True, exist_ok=True)
+        raw_name = (args.name or datetime.now().strftime("%Y-%m-%d_发票整理")).strip()
+        batch_root = out_parent / raw_name
+        if batch_root.exists() and any(batch_root.iterdir()):
+            # 若同名目录非空，自动加时间戳避免误覆盖
+            batch_root = out_parent / f"{raw_name}_{datetime.now().strftime('%H%M%S')}"
+        batch_root.mkdir(parents=True, exist_ok=True)
 
-    meta = {
-        "batch_name": raw_name,
-        "created_at": datetime.now().strftime("%Y-%m-%d"),
-        "max_seq": 0,
-        "invoices": {},
-        "hashes": {},
-    }
+        meta = {
+            "batch_name": raw_name,
+            "created_at": datetime.now().strftime("%Y-%m-%d"),
+            "max_seq": 0,
+            "invoices": {},
+            "hashes": {},
+        }
 
-    res = process_files_into_batch(
-        batch_root=batch_root,
-        out_dir=batch_root,
-        input_files=files,
-        meta=meta,
-        start_seq=1,
-        dpi=args.dpi,
-        keep_order=args.keep_order,
-        archive_pdf=args.archive_pdf,
-        max_mb=getattr(args, "max_mb", 0.0),
-    )
+        res = process_files_into_batch(
+            batch_root=batch_root,
+            out_dir=batch_root,
+            input_files=files,
+            meta=meta,
+            start_seq=1,
+            dpi=args.dpi,
+            keep_order=args.keep_order,
+            archive_pdf=args.archive_pdf,
+            max_mb=getattr(args, "max_mb", 0.0),
+        )
 
-    # 可选：把本批总金额附加到新建目录名后（如 十二月物资验收-359.55）
-    if args.append_total_to_dir and res["added_count"] > 0:
-        amt_tag = fmt_dir_amount(Decimal(res["added_total"]))
-        new_root = batch_root.with_name(f"{batch_root.name}-{amt_tag}")
-        if not new_root.exists():
-            batch_root.rename(new_root)
-            migrate_meta_root(batch_root, new_root, meta)
-            res["batch_root"] = str(new_root)
-            res["out_dir"] = str(new_root)
-            if res["csv_path"]:
-                res["csv_path"] = str(new_root / CSV_FILENAME)
+        # 可选：把本批总金额附加到新建目录名后（如 十二月物资验收-359.55）
+        if args.append_total_to_dir and res["added_count"] > 0:
+            amt_tag = fmt_dir_amount(Decimal(res["added_total"]))
+            new_root = batch_root.with_name(f"{batch_root.name}-{amt_tag}")
+            if not new_root.exists():
+                batch_root.rename(new_root)
+                migrate_meta_root(batch_root, new_root, meta)
+                res["batch_root"] = str(new_root)
+                res["out_dir"] = str(new_root)
+                if res["csv_path"]:
+                    res["csv_path"] = str(new_root / CSV_FILENAME)
 
-    emit_result(res, args.json)
-    return 0
+        emit_result(res, args.json)
+        return 0
+    finally:
+        cleanup_temp_dirs(temp_dirs)
 
 
 def cmd_append(args: argparse.Namespace) -> int:
-    files = collect_input_files(args.inputs)
+    files, temp_dirs = collect_input_files_with_cleanup(args.inputs)
     if not files:
-        print("错误：未找到可处理的 PDF 或图片文件。", file=sys.stderr)
+        cleanup_temp_dirs(temp_dirs)
+        print("错误：未找到可处理的 PDF、图片或压缩包内发票文件。", file=sys.stderr)
         return 1
 
-    batch_root = locate_batch_root(Path(args.batch_root))
-    if not batch_root.is_dir():
-        print(f"错误：批次根目录不存在: {batch_root}", file=sys.stderr)
-        return 1
+    try:
+        batch_root = locate_batch_root(Path(args.batch_root))
+        if not batch_root.is_dir():
+            print(f"错误：批次根目录不存在: {batch_root}", file=sys.stderr)
+            return 1
 
-    scan = scan_existing_batch(batch_root)
-    meta = scan["meta"]
-    start_seq = scan["global_max_seq"] + 1
+        scan = scan_existing_batch(batch_root)
+        meta = scan["meta"]
+        start_seq = scan["global_max_seq"] + 1
 
-    if args.auto_sub_dir:
-        sub_name = guess_next_sub_dir_name(batch_root)
-        out_dir = batch_root / sub_name
-    elif args.sub_dir:
-        out_dir = batch_root / args.sub_dir.strip()
-    else:
-        out_dir = batch_root
+        if args.auto_sub_dir:
+            sub_name = guess_next_sub_dir_name(batch_root)
+            out_dir = batch_root / sub_name
+        elif args.sub_dir:
+            out_dir = batch_root / args.sub_dir.strip()
+        else:
+            out_dir = batch_root
 
-    res = process_files_into_batch(
-        batch_root=batch_root,
-        out_dir=out_dir,
-        input_files=files,
-        meta=meta,
-        start_seq=start_seq,
-        dpi=args.dpi,
-        keep_order=args.keep_order,
-        archive_pdf=args.archive_pdf,
-        max_mb=getattr(args, "max_mb", 0.0),
-    )
-    res["previous_max_seq"] = scan["global_max_seq"]
+        res = process_files_into_batch(
+            batch_root=batch_root,
+            out_dir=out_dir,
+            input_files=files,
+            meta=meta,
+            start_seq=start_seq,
+            dpi=args.dpi,
+            keep_order=args.keep_order,
+            archive_pdf=args.archive_pdf,
+            max_mb=getattr(args, "max_mb", 0.0),
+        )
+        res["previous_max_seq"] = scan["global_max_seq"]
 
-    if args.append_total_to_dir and out_dir != batch_root and res["added_count"] > 0 and not re.search(r"-\d+(?:\.\d+)?$", out_dir.name):
-        amt_tag = fmt_dir_amount(Decimal(res["added_total"]))
-        new_sub = out_dir.with_name(f"{out_dir.name}-{amt_tag}")
-        if not new_sub.exists():
-            out_dir.rename(new_sub)
-            res["out_dir"] = str(new_sub)
-            if res["csv_path"]:
-                res["csv_path"] = str(new_sub / CSV_FILENAME)
-            # 同步更新 meta 里的相对路径
-            old_prefix = f"{out_dir.name}/"
-            new_prefix = f"{new_sub.name}/"
-            for rec in meta.get("invoices", {}).values():
-                if isinstance(rec, dict) and str(rec.get("file", "")).startswith(old_prefix):
-                    rec["file"] = new_prefix + rec["file"][len(old_prefix):]
-            save_meta(batch_root, meta)
+        if args.append_total_to_dir and out_dir != batch_root and res["added_count"] > 0 and not re.search(r"-\d+(?:\.\d+)?$", out_dir.name):
+            amt_tag = fmt_dir_amount(Decimal(res["added_total"]))
+            new_sub = out_dir.with_name(f"{out_dir.name}-{amt_tag}")
+            if not new_sub.exists():
+                out_dir.rename(new_sub)
+                res["out_dir"] = str(new_sub)
+                if res["csv_path"]:
+                    res["csv_path"] = str(new_sub / CSV_FILENAME)
+                # 同步更新 meta 里的相对路径
+                old_prefix = f"{out_dir.name}/"
+                new_prefix = f"{new_sub.name}/"
+                for rec in meta.get("invoices", {}).values():
+                    if isinstance(rec, dict) and str(rec.get("file", "")).startswith(old_prefix):
+                        rec["file"] = new_prefix + rec["file"][len(old_prefix):]
+                save_meta(batch_root, meta)
 
-    emit_result(res, args.json)
-    return 0
+        emit_result(res, args.json)
+        return 0
+    finally:
+        cleanup_temp_dirs(temp_dirs)
 
 
 def cmd_add_image(args: argparse.Namespace) -> int:

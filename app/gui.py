@@ -54,6 +54,9 @@ def _make_thumb_data_url(img_path: Path, max_side: int = 360, quality: int = 75)
 class InvoiceTidyApi:
     def __init__(self) -> None:
         self._window: webview.Window | None = None
+        self._photo_temp_dirs: list[Path] = []
+        import atexit
+        atexit.register(lambda: kit.cleanup_temp_dirs(self._photo_temp_dirs))
 
     def bind_window(self, window: webview.Window) -> None:
         self._window = window
@@ -148,7 +151,10 @@ class InvoiceTidyApi:
         files = self._window.create_file_dialog(
             webview.FileDialog.OPEN,
             allow_multiple=True,
-            file_types=("发票文件 (*.pdf;*.png;*.jpg;*.jpeg)", "所有文件 (*.*)"),
+            file_types=(
+                "发票与压缩包 (*.pdf;*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.zip;*.rar;*.7z;*.tar;*.tgz)",
+                "所有文件 (*.*)",
+            ),
         )
         return list(files) if files else []
 
@@ -158,7 +164,7 @@ class InvoiceTidyApi:
         files = self._window.create_file_dialog(
             webview.FileDialog.OPEN,
             allow_multiple=True,
-            file_types=("实物照片 (*.jpg;*.jpeg;*.png;*.webp;*.bmp)", "所有文件 (*.*)"),
+            file_types=("实物照片与压缩包 (*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.zip;*.rar;*.7z)", "所有文件 (*.*)"),
         )
         return list(files) if files else []
 
@@ -195,9 +201,10 @@ class InvoiceTidyApi:
         return res
 
     def process_paths(self, paths: list[str], opts: dict[str, Any]) -> dict[str, Any]:
-        files = kit.collect_input_files(paths)
+        files, temp_dirs = kit.collect_input_files_with_cleanup(paths)
         if not files:
-            return {"error": "未找到可处理的 PDF 或图片文件。"}
+            kit.cleanup_temp_dirs(temp_dirs)
+            return {"error": "未找到可处理的 PDF、图片或压缩包内发票文件。"}
 
         mode = opts.get("mode", "new")
         dpi = int(opts.get("dpi", kit.DEFAULT_DPI))
@@ -296,6 +303,8 @@ class InvoiceTidyApi:
             return res
         except Exception as e:
             return {"error": str(e)}
+        finally:
+            kit.cleanup_temp_dirs(temp_dirs)
 
     # ---------------- 实物照片配对（离线可视化 + AI 一键自动配对） ----------------
 
@@ -362,18 +371,8 @@ class InvoiceTidyApi:
         return {"folder": str(folder), "invoices": items}
 
     def load_photo_thumbnails(self, paths: list[str]) -> list[dict[str, Any]]:
-        collected: list[Path] = []
-        seen: set[Path] = set()
-        for raw in paths:
-            p = Path(raw).resolve()
-            if p.is_file() and p.suffix.lower() in kit.IMAGE_EXTS and p not in seen:
-                seen.add(p)
-                collected.append(p)
-            elif p.is_dir():
-                for c in sorted(p.iterdir()):
-                    if c.is_file() and c.suffix.lower() in kit.IMAGE_EXTS and c not in seen:
-                        seen.add(c)
-                        collected.append(c)
+        collected, temp_dirs = kit.collect_input_files_with_cleanup(paths, allowed_exts=kit.IMAGE_EXTS)
+        self._photo_temp_dirs.extend(temp_dirs)
         out = []
         for p in collected:
             try:
