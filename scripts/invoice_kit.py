@@ -690,9 +690,76 @@ def scan_existing_batch(batch_root: Path) -> dict[str, Any]:
             "tag": tag,
         })
 
-    # 合并磁盘最大号与元数据最大号，确保手工放进去的文件也绝不撞号
-    global_max_seq = max(int(meta.get("max_seq", 0)), max_disk_seq)
-    meta["max_seq"] = global_max_seq
+    # 磁盘现存发票索引（排除纯实物照，仅统计真实存在的发票图片）
+    disk_inv_rel: set[str] = set()
+    disk_inv_by_name: dict[str, list[str]] = {}
+    disk_inv_by_seq_amt: dict[tuple[int, str], list[str]] = {}
+    for seq, entries in disk_seqs.items():
+        for e in entries:
+            if str(e["tag"]).startswith("实物"):
+                continue
+            rel = e["file"]
+            disk_inv_rel.add(rel)
+            disk_inv_by_name.setdefault(Path(rel).name, []).append(rel)
+            disk_inv_by_seq_amt.setdefault((seq, str(e["amount"])), []).append(rel)
+
+    def _resolve_live_file(rec: Any) -> str | None:
+        if not isinstance(rec, dict):
+            return None
+        rel = str(rec.get("file", "")).replace("\\", "/").strip()
+        if rel:
+            if rel in disk_inv_rel or (batch_root / rel).is_file():
+                return rel
+            # 兼容用户手工重命名或移动子目录（文件名保持不变）
+            cands = disk_inv_by_name.get(Path(rel).name)
+            if cands:
+                return cands[0]
+        seq_val = rec.get("seq")
+        amt_val = rec.get("amount")
+        if seq_val is not None and amt_val is not None:
+            try:
+                cands = disk_inv_by_seq_amt.get((int(seq_val), str(amt_val)))
+                if cands:
+                    return cands[0]
+            except (TypeError, ValueError):
+                pass
+        return None
+
+    # 自动清理已被用户从磁盘删除的失效账本记录，避免删除后重新上传被误判为重复发票；
+    # 同时自动修正因手工重命名子目录而变化的相对路径，保证仍存在的发票查重依然有效。
+    meta_dirty = False
+    pruned_invoices: dict[str, Any] = {}
+    for inv_no, rec in list(meta["invoices"].items()):
+        live_rel = _resolve_live_file(rec)
+        if live_rel is None:
+            meta_dirty = True
+            continue
+        if isinstance(rec, dict) and rec.get("file") != live_rel:
+            rec["file"] = live_rel
+            meta_dirty = True
+        pruned_invoices[inv_no] = rec
+    meta["invoices"] = pruned_invoices
+
+    pruned_hashes: dict[str, Any] = {}
+    for h, rec in list(meta["hashes"].items()):
+        live_rel = _resolve_live_file(rec)
+        if live_rel is None:
+            meta_dirty = True
+            continue
+        if isinstance(rec, dict) and rec.get("file") != live_rel:
+            rec["file"] = live_rel
+            meta_dirty = True
+        pruned_hashes[h] = rec
+    meta["hashes"] = pruned_hashes
+
+    # 全局最大号严格以磁盘真实存在的最大号为准（删掉末尾发票后允许重新使用该序号）
+    global_max_seq = max_disk_seq
+    if int(meta.get("max_seq", 0)) != global_max_seq:
+        meta["max_seq"] = global_max_seq
+        meta_dirty = True
+
+    if meta_dirty and state_path.is_file():
+        save_meta(batch_root, meta)
 
     # 计算总金额（按每个序号取第一张发票图的金额，不含纯实物照重复计）
     total = Decimal("0.00")
